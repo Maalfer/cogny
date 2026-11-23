@@ -107,7 +107,11 @@
 
   function fmtShareRemaining(sec) {
     sec = Math.max(0, Math.ceil(sec));
-    return Math.floor(sec / 60) + ':' + String(sec % 60).padStart(2, '0');
+    const h = Math.floor(sec / 3600);
+    const m = Math.floor((sec % 3600) / 60);
+    const s = sec % 60;
+    return h ? h + ' h ' + String(m).padStart(2, '0') + ' min ' + String(s).padStart(2, '0') + ' s'
+             : m + ':' + String(s).padStart(2, '0');
   }
 
   function shareExpiryLabel(s) {

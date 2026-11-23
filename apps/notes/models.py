@@ -41,8 +41,9 @@ class SharedNote(models.Model):
     una IA que gestione la nota por HTTP sin sesión.
 
     `expires_at` es la caducidad del enlace (vacía = no caduca). Los enlaces
-    editables se crean con 10 minutos de vida (`views.SHARE_WRITE_TTL`) y se
-    rearman al volver a guardarlos: así una nota no queda escribible para
+    editables nacen con 10 minutos de vida por defecto, pero el dueño elige
+    otra duración en el modal (dentro de los límites de `apps.notes.sharing`),
+    y se rearman al volver a guardarlos: así una nota no queda escribible para
     siempre sólo porque su dueño olvidó revocar el enlace. Al apagar la
     escritura la caducidad se borra y el enlace vuelve a ser el de lectura de
     siempre.

@@ -1883,10 +1883,15 @@ document.addEventListener('scroll', hideCtx, true);
 let shareItem = null;
 let shareWriteOn = false;
 /* Último estado que dio el servidor para el enlace abierto (null = no hay
-   enlace). `expires_at` llega sólo en los enlaces editables, que caducan a los
-   10 minutos: con él se pinta la cuenta atrás sin volver a preguntar. */
+   enlace). `expires_at` llega sólo en los enlaces editables; con él se pinta
+   la cuenta atrás sin volver a preguntar. */
 let shareState = null;
 let shareTicker = null;
+/* Los valores iniciales son sólo un fallback: `share/status` y
+   `share/create` mandan `limits` y son la fuente de verdad. */
+let shareLimits = { min_minutes: 1, max_minutes: 1440, default_minutes: 10 };
+let shareDurationMinutes = shareLimits.default_minutes;
+let shareDurationTouched = false;
 
 function closeShareModal(){
   $('share-modal').classList.remove('show');
@@ -1894,10 +1899,103 @@ function closeShareModal(){
   if(shareTicker){ clearInterval(shareTicker); shareTicker=null; }
 }
 
+/* Con duraciones de horas, "144:00" no dice mucho: pasamos a h/min/s. */
 function fmtShareRemaining(ms){
   const total = Math.max(0, Math.ceil(ms/1000));
-  const m = Math.floor(total/60), s = total%60;
-  return m + ':' + String(s).padStart(2,'0');
+  const h = Math.floor(total/3600);
+  const m = Math.floor((total%3600)/60);
+  const s = total%60;
+  return h
+    ? h + ' h ' + String(m).padStart(2,'0') + ' min ' + String(s).padStart(2,'0') + ' s'
+    : m + ':' + String(s).padStart(2,'0');
+}
+
+function fmtMinutes(min){
+  min = Math.max(1, Math.round(Number(min) || shareLimits.default_minutes));
+  if(min < 60) return min + (min===1 ? ' minuto' : ' minutos');
+  const h = Math.floor(min/60), rest = min%60;
+  return h + (h===1 ? ' hora' : ' horas') + (rest ? ' ' + rest + ' min' : '');
+}
+
+function updateUnitConstraints(){
+  const unit = $('share-duration-unit').value;
+  const field = $('share-duration-value');
+  if(unit === 'hours'){
+    field.min = String(1/60);
+    field.max = String(shareLimits.max_minutes/60);
+    field.step = 'any';
+  }else{
+    field.min = String(shareLimits.min_minutes);
+    field.max = String(shareLimits.max_minutes);
+    field.step = '1';
+  }
+}
+
+/* Lo que el usuario ha escrito, convertido a minutos enteros. El servidor
+   vuelve a validar; esto es sólo para no mandar basura y avisar al instante. */
+function readDuration(){
+  const field = $('share-duration-value');
+  const raw = field.value.trim();
+  const num = Number(raw);
+  if(raw === '' || !Number.isFinite(num) || num <= 0){
+    return {error: 'Introduce una duración válida.'};
+  }
+  const minutes = Math.round(num * ($('share-duration-unit').value === 'hours' ? 60 : 1));
+  if(minutes < shareLimits.min_minutes || minutes > shareLimits.max_minutes){
+    return {error: 'Entre ' + fmtMinutes(shareLimits.min_minutes) + ' y ' +
+                   fmtMinutes(shareLimits.max_minutes) + '.'};
+  }
+  return {minutes: minutes};
+}
+
+function updateDurationUI(){
+  const result = readDuration();
+  const msg = result.error || '';
+  const box = $('share-duration-error');
+  box.textContent = msg;
+  box.hidden = !msg;
+  $('share-duration-value').setAttribute('aria-invalid', msg ? 'true' : 'false');
+  if(!msg) shareDurationMinutes = result.minutes;
+  refreshShareBlurb();
+}
+
+/* Pone el campo en la unidad más legible: 120 minutos se muestra como 2 horas,
+   90 se queda en minutos. Nunca sale de los límites del servidor. */
+function setDuration(minutes){
+  const m = Math.min(shareLimits.max_minutes,
+                     Math.max(shareLimits.min_minutes,
+                              Math.round(Number(minutes) || shareLimits.default_minutes)));
+  shareDurationMinutes = m;
+  $('share-duration-unit').value = (m >= 60 && m % 60 === 0) ? 'hours' : 'minutes';
+  updateUnitConstraints();
+  $('share-duration-value').value =
+    $('share-duration-unit').value === 'hours' ? String(m/60) : String(m);
+  updateDurationUI();
+}
+
+function applyLimits(limits){
+  const pick = (key, fallback) => {
+    const v = Number(limits && limits[key]);
+    return Number.isFinite(v) && v > 0 ? Math.round(v) : fallback;
+  };
+  shareLimits = {
+    min_minutes: pick('min_minutes', shareLimits.min_minutes),
+    max_minutes: pick('max_minutes', shareLimits.max_minutes),
+    default_minutes: pick('default_minutes', shareLimits.default_minutes),
+  };
+  shareLimits.max_minutes = Math.max(shareLimits.max_minutes, shareLimits.min_minutes);
+  shareLimits.default_minutes = Math.min(
+    Math.max(shareLimits.default_minutes, shareLimits.min_minutes),
+    shareLimits.max_minutes);
+  document.querySelectorAll('#share-duration-row [data-minutes]').forEach(btn=>{
+    const m = Number(btn.dataset.minutes);
+    btn.hidden = m < shareLimits.min_minutes || m > shareLimits.max_minutes;
+  });
+  $('share-duration-help').textContent =
+    'El enlace dejará de funcionar pasado ese tiempo. Entre ' +
+    fmtMinutes(shareLimits.min_minutes) + ' y ' + fmtMinutes(shareLimits.max_minutes) + '.';
+  if(!shareDurationTouched) setDuration(shareLimits.default_minutes);
+  else updateDurationUI();
 }
 
 /* Pinta la línea de estado a partir de `shareState`. Se vuelve a llamar cada
@@ -1937,15 +2035,22 @@ function startShareTicker(){
   shareTicker = setInterval(renderShareStatus, 1000);
 }
 
-/* El encabezado del modal y la línea de estado dicen SIEMPRE qué permite el
+/* El encabezado, el aviso y el interruptor dicen SIEMPRE qué permite el
    enlace tal y como está configurado ahora mismo: prometer "modo lectura" con
-   la escritura encendida sería la peor manera de enterarse. */
+   la escritura encendida —o "10 minutos" con 4 horas elegidas— sería la peor
+   manera de enterarse. */
 function refreshShareBlurb(){
+  const dur = fmtMinutes(shareDurationMinutes);
   $('share-blurb').textContent = shareWriteOn
-    ? 'Cualquiera con el enlace podrá leer y editar esta nota, sin necesidad de cuenta. El enlace caduca solo a los 10 minutos.'
+    ? 'Cualquiera con el enlace podrá leer y editar esta nota, sin cuenta. Caduca en ' + dur + '.'
     : 'Cualquiera con el enlace podrá ver esta nota en modo lectura, sin necesidad de cuenta.';
+  $('share-write-hint').textContent =
+    'Quien tenga el enlace podrá escribir en la nota, sin cuenta · caduca en ' + dur;
+  $('share-warn-ttl').textContent = dur;
   $('share-write-warn').classList.toggle('show', shareWriteOn);
+  $('share-duration-row').hidden = !shareWriteOn;
 }
+
 function setShareWrite(on){
   shareWriteOn = on;
   $('share-write-switch').classList.toggle('on', on);
@@ -1956,6 +2061,7 @@ function setShareWrite(on){
 async function openShareModal(it){
   shareItem = it;
   shareState = null;
+  shareDurationTouched = false;
   $('share-modal').classList.add('show');
   $('share-loading').style.display=''; $('share-body').style.display='none';
   $('share-save').disabled = true; $('share-stop').style.display='none';
@@ -1963,16 +2069,17 @@ async function openShareModal(it){
   renderShareStatus();
   startShareTicker();
   try{
-    // Si la nota aún no tiene enlace, se crea en el acto con escritura: así el
-    // enlace aparece relleno y listo para copiar sin tener que pulsar
-    // "Guardar" primero. Sigue caducando a los 10 minutos y "Guardar" sigue
-    // sirviendo para cambiar los ajustes o rearmarlo. Si ya había enlace, se
-    // respeta lo que tuviera configurado (una lectura compartida no se
-    // convierte en editable sólo por abrir el modal).
+    // Si la nota aún no tiene enlace, se crea en el acto con escritura y la
+    // duración por defecto: el enlace aparece listo para copiar sin tener que
+    // pulsar "Guardar" primero. Si ya había enlace se respeta lo tuviera
+    // configurado (una lectura compartida no se convierte en editable sólo
+    // por abrir el modal).
     const res = await fetch('/api/notes/share/status?path='+encodeURIComponent(it.path)).then(r=>r.json());
+    applyLimits(res.limits);
     if(res.shared){
       shareState = res;
       setShareWrite(!!res.can_write);
+      if(res.can_write && res.duration_minutes) setDuration(res.duration_minutes);
     }else{
       const created = await api('/api/notes/share/create',
                                 {path: it.path, can_write: true});
@@ -1980,8 +2087,10 @@ async function openShareModal(it){
         $('share-status-text').textContent = created.error;
         return;
       }
+      applyLimits(created.limits);
       shareState = created;
       setShareWrite(true);
+      if(created.duration_minutes) setDuration(created.duration_minutes);
     }
     renderShareStatus();
   }catch(e){
@@ -1994,13 +2103,44 @@ async function openShareModal(it){
 
 $('share-write-toggle-row').addEventListener('click', ()=>setShareWrite(!shareWriteOn));
 
+$('share-duration-value').addEventListener('input', ()=>{
+  shareDurationTouched = true;
+  updateDurationUI();
+});
+$('share-duration-unit').addEventListener('change', ()=>{
+  shareDurationTouched = true;
+  // El número visible está en la unidad antigua: recalcula desde los minutos
+  // ya conocidos para que 10 minutos no se convierta en 10 horas.
+  setDuration(shareDurationMinutes);
+});
+document.querySelectorAll('#share-duration-row [data-minutes]').forEach(btn=>{
+  btn.addEventListener('click', ()=>{
+    shareDurationTouched = true;
+    setDuration(Number(btn.dataset.minutes));
+  });
+});
+
 $('share-save').addEventListener('click', async ()=>{
   if(!shareItem) return;
+  let minutes = null;
+  if(shareWriteOn){
+    const result = readDuration();
+    if(result.error){
+      updateDurationUI();
+      $('share-duration-value').focus();
+      return;
+    }
+    minutes = result.minutes;
+    shareDurationMinutes = minutes;
+  }
   const btn=$('share-save'); btn.disabled=true; btn.textContent='Guardando…';
   try{
-    const res = await api('/api/notes/share/create',
-                          {path: shareItem.path, can_write: shareWriteOn});
+    const body = {path: shareItem.path, can_write: shareWriteOn};
+    if(shareWriteOn) body.duration_minutes = minutes;
+    const res = await api('/api/notes/share/create', body);
     if(res.error){ alert(res.error); return; }
+    applyLimits(res.limits);
+    if(res.duration_minutes) setDuration(res.duration_minutes);
     shareState = res;
     renderShareStatus();
   }catch(e){

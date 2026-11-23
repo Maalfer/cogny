@@ -8,7 +8,6 @@ import json
 import re
 import secrets
 import shutil
-from datetime import timedelta
 from pathlib import Path
 from urllib.parse import quote
 
@@ -26,7 +25,7 @@ from django.views.decorators.http import require_GET, require_POST
 from apps.accounts.permissions import require_owner, require_write
 from apps.core.api import as_int, as_text, error_response as _err, json_body
 
-from . import imagesexport, pdf, themes, vault, worddoc
+from . import imagesexport, pdf, sharing, themes, vault, worddoc
 from .models import PdfTheme, PdfThemeImage, SharedNote
 from .vault import VaultError
 
@@ -606,10 +605,10 @@ def theme_preview(request):
 
 # Vida de un enlace con permiso de escritura. El enlace editable es el único
 # que se regala entero (token = credencial), así que no puede quedarse vivo
-# para siempre porque el dueño olvide volver al modal: a los 10 minutos deja
-# de servir y la nota deja de estar compartida. Guardar otra vez con la
-# escritura encendida lo rearma desde cero.
-SHARE_WRITE_TTL = timedelta(minutes=10)
+# para siempre porque el dueño olvide volver al modal: caduca a los 10 minutos
+# por defecto, con un tope por instalación (ver `apps.notes.sharing`). Guardar
+# otra vez con la escritura encendida lo rearma con la duración elegida entonces.
+# Los enlaces de sólo lectura NO caducan.
 
 
 def _purge_expired_shares() -> None:
@@ -622,12 +621,15 @@ def _share_payload(request, share: SharedNote) -> dict:
     expires_in = None
     if share.expires_at:
         expires_in = max(0, int((share.expires_at - timezone.now()).total_seconds()))
+    minutes = sharing.configured_minutes(share)
     return {
         "token": share.token,
         "url": request.build_absolute_uri(f"/s/{share.token}/"),
         "can_write": share.can_write,
         "expires_at": share.expires_at.isoformat() if share.expires_at else None,
         "expires_in": expires_in,
+        "duration_minutes": minutes,
+        "duration_label": sharing.human(minutes) if minutes else None,
     }
 
 
@@ -641,9 +643,10 @@ def share_create(request):
     Reutiliza el token existente si la nota ya se había compartido antes, para
     que el enlace no cambie cada vez que se reabre el modal de "Compartir".
     `can_write` decide si el enlace es de sólo lectura o también deja escribir
-    en la nota (ver `SharedNote`). Un enlace con escritura caduca solo a los
-    `SHARE_WRITE_TTL`; apagar la escritura quita la caducidad y lo deja como
-    el enlace de lectura de siempre.
+    en la nota. Si es editable, `duration_minutes` fija cuánto vive el token
+    (por defecto 10 minutos, con tope de seguridad); apagar la escritura quita
+    la caducidad y lo deja como el enlace de lectura de siempre. La duración se
+    valida aquí, en el servidor: el modal es sólo comodidad, no control.
     """
     root = vault.root()
     target, err = _resolve(root, as_text(request.data.get("path")).strip())
@@ -651,33 +654,48 @@ def share_create(request):
         return err
     if not target.exists() or target.suffix.lower() != ".md":
         return _err("Nota no encontrada", 404)
+
+    minutes = None
+    if request.data.get("can_write"):
+        minutes, err = sharing.parse_duration_minutes(
+            request.data.get("duration_minutes"))
+        if err:
+            return _err(err)
+
     share, _created = SharedNote.objects.get_or_create(
         path=vault.rel_of(root, target),
         defaults={"token": secrets.token_urlsafe(16)},
     )
     share.can_write = bool(request.data.get("can_write"))
     share.expires_at = (
-        timezone.now() + SHARE_WRITE_TTL if share.can_write else None
+        timezone.now() + sharing.ttl(minutes) if share.can_write else None
     )
     share.save(update_fields=["can_write", "expires_at", "updated_at"])
     payload = _share_payload(request, share)
     payload["success"] = True
+    payload["limits"] = sharing.limits()
     return JsonResponse(payload)
 
 
 @login_required
 @require_GET
 def share_status(request):
-    """Estado actual del enlace público de una nota (o `shared: false`)."""
+    """Estado actual del enlace público de una nota (o `shared: false`).
+
+    `limits` viaja siempre, aunque no haya enlace, para que el modal pueda
+    pintar el campo de duración con los valores de esta instalación antes de
+    crear nada.
+    """
     _purge_expired_shares()
     root = vault.root()
     target, err = _resolve(root, request.GET.get("path", ""))
     if err:
         return err
     share = SharedNote.objects.alive().filter(path=vault.rel_of(root, target)).first()
+    payload = {"limits": sharing.limits()}
     if not share:
-        return JsonResponse({"shared": False})
-    return JsonResponse({"shared": True, **_share_payload(request, share)})
+        return JsonResponse({"shared": False, **payload})
+    return JsonResponse({"shared": True, **payload, **_share_payload(request, share)})
 
 
 @login_required

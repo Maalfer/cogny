@@ -24,6 +24,7 @@ import io
 import json
 from datetime import timedelta
 
+from django.test import override_settings
 from django.utils import timezone
 
 from apps.notes.models import SharedNote
@@ -39,9 +40,9 @@ class SharedWriteTests(VaultTestCase):
         self.write_note("Carpeta/nota.md", "contenido original")
         self.write_note("Carpeta/otra.md", "la otra nota")
 
-    def _share(self, can_write=False):
+    def _share(self, can_write=False, **extra):
         return self.json_post("/api/notes/share/create", {
-            "path": "Carpeta/nota.md", "can_write": can_write,
+            "path": "Carpeta/nota.md", "can_write": can_write, **extra,
         }).json()
 
     def _save(self, token, content, client=None):
@@ -202,6 +203,80 @@ class SharedWriteTests(VaultTestCase):
         self.assertEqual(res["token"], token)
         self.assertAlmostEqual(res["expires_in"], 600, delta=15)
 
+    # ── Duración elegida por el dueño ──
+
+    def test_duracion_personalizada_en_minutos_y_horas(self):
+        res = self._share(can_write=True, duration_minutes=90)
+        self.assertAlmostEqual(res["expires_in"], 90 * 60, delta=15)
+        self.assertEqual(res["duration_minutes"], 90)
+        self.assertEqual(res["duration_label"], "1 h 30 min")
+
+        res = self._share(can_write=True, duration_minutes=120)
+        self.assertEqual(res["duration_minutes"], 120)
+        self.assertEqual(res["duration_label"], "2 h")
+        self.assertAlmostEqual(res["expires_in"], 7200, delta=15)
+
+    def test_duracion_como_texto_tambien_vale(self):
+        res = self._share(can_write=True, duration_minutes="45")
+        self.assertEqual(res["duration_minutes"], 45)
+        self.assertAlmostEqual(res["expires_in"], 45 * 60, delta=15)
+
+    def test_la_duracion_viaja_en_el_estado_y_en_la_lista(self):
+        self._share(can_write=True, duration_minutes=180)
+        status = self.client.get(
+            "/api/notes/share/status?path=Carpeta/nota.md").json()
+        self.assertEqual(status["duration_minutes"], 180)
+        self.assertEqual(status["duration_label"], "3 h")
+        listed = self.client.get("/api/notes/share/list").json()["shares"]
+        self.assertEqual(listed[0]["duration_minutes"], 180)
+        self.assertEqual(status["limits"]["default_minutes"], 10)
+        self.assertEqual(status["limits"]["min_minutes"], 1)
+        self.assertEqual(status["limits"]["max_minutes"], 1440)
+
+    def test_los_limites_se_mandan_incluso_sin_enlace(self):
+        status = self.client.get(
+            "/api/notes/share/status?path=Carpeta/nota.md").json()
+        self.assertFalse(status["shared"])
+        self.assertEqual(status["limits"]["default_minutes"], 10)
+
+    def test_cambiar_la_duracion_rearma_el_contador(self):
+        token = self._share(can_write=True, duration_minutes=10)["token"]
+        SharedNote.objects.filter(token=token).update(
+            expires_at=timezone.now() + timedelta(minutes=1))
+        res = self._share(can_write=True, duration_minutes=240)
+        self.assertEqual(res["token"], token)
+        self.assertEqual(res["duration_minutes"], 240)
+        self.assertAlmostEqual(res["expires_in"], 240 * 60, delta=15)
+
+    def test_duraciones_fuera_de_rango_se_rechazan_sin_crear_enlace(self):
+        for bad in (0, -5, 1441, 10 ** 9, "abc", "1e3", 1.5, True):
+            resp = self.json_post("/api/notes/share/create", {
+                "path": "Carpeta/nota.md",
+                "can_write": True,
+                "duration_minutes": bad,
+            })
+            self.assertEqual(resp.status_code, 400, bad)
+            self.assertIn("error", resp.json(), bad)
+        self.assertFalse(SharedNote.objects.exists())
+
+    def test_el_enlace_de_lectura_no_mira_la_duracion(self):
+        res = self._share(can_write=False, duration_minutes=0)
+        self.assertIsNone(res["expires_at"])
+        self.assertIsNone(res["duration_minutes"])
+        self.assertIsNone(SharedNote.objects.get(token=res["token"]).expires_at)
+
+    @override_settings(SHARE_WRITE_MAX_MINUTES=60)
+    def test_el_tope_es_configurable_por_instalacion(self):
+        limits = self.client.get(
+            "/api/notes/share/status?path=Carpeta/nota.md").json()["limits"]
+        self.assertEqual(limits["max_minutes"], 60)
+        self.assertEqual(self._share(can_write=True, duration_minutes=59)["duration_minutes"], 59)
+        bad = self.json_post("/api/notes/share/create", {
+            "path": "Carpeta/nota.md", "can_write": True, "duration_minutes": 61,
+        })
+        self.assertEqual(bad.status_code, 400)
+        self.assertIn("1 h", bad.json()["error"])
+
     def test_apagar_la_escritura_quita_la_caducidad(self):
         token = self._share(can_write=True)["token"]
         res = self._share(can_write=False)
@@ -226,9 +301,9 @@ class SharedEditableApiTests(VaultTestCase):
         self.client.force_login(self.owner)
         self.write_note("Carpeta/nota.md", "contenido original")
 
-    def _share(self, can_write=False):
+    def _share(self, can_write=False, **extra):
         return self.json_post("/api/notes/share/create", {
-            "path": "Carpeta/nota.md", "can_write": can_write,
+            "path": "Carpeta/nota.md", "can_write": can_write, **extra,
         }).json()
 
     def _fake_image(self, name="foto.png"):

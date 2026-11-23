@@ -162,6 +162,20 @@ LOGGING = {
 # Constantes app ───────────────────────────────────────────────────────────────
 ASSET_VERSION = os.environ.get("ASSET_VERSION", "v1")
 
+# Enlaces compartidos con permiso de escritura: el token es la única
+# credencial, así que la caducidad es obligatoria y tiene un tope. El modal
+# ofrece elegir dentro de estos límites; `apps.notes.sharing` los valida.
+def _env_minutes(name, default):
+    try:
+        return int(os.environ.get(name, default))
+    except (TypeError, ValueError):
+        return default
+
+
+SHARE_WRITE_DEFAULT_MINUTES = _env_minutes("SHARE_WRITE_DEFAULT_MINUTES", 10)
+SHARE_WRITE_MIN_MINUTES = _env_minutes("SHARE_WRITE_MIN_MINUTES", 1)
+SHARE_WRITE_MAX_MINUTES = _env_minutes("SHARE_WRITE_MAX_MINUTES", 24 * 60)
+
 # Subdominio DNS-only (fuera de Cloudflare) para importar bóvedas grandes,
 # esquivando el límite de 100 MB por request del proxy de Cloudflare.
 UPLOAD_HOST = os.environ.get("UPLOAD_HOST", "")
