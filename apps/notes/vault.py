@@ -462,6 +462,125 @@ def drop_shares(rel_path: str, is_dir: bool) -> None:
 
 # ── Árbol ────────────────────────────────────────────────────────────────────
 
+_DIM_SUFFIXES = frozenset({".png", ".jpg", ".jpeg", ".gif", ".webp", ".bmp", ".svg"})
+_DIM_CACHE = {}   # (ruta, mtime, tamaño) -> (ancho, alto) | None
+
+
+def _jpeg_dimensions(fh):
+    """Busca el marcador SOF en la cabecera de un JPEG sin leer la imagen."""
+    if fh.read(2) != b"\xff\xd8":
+        return None
+    for _ in range(256):
+        b = fh.read(1)
+        while b == b"\xff":
+            b = fh.read(1)
+            if not b:
+                return None
+        if not b:
+            return None
+        marker = b[0]
+        if marker == 0xD9 or 0xD0 <= marker <= 0xD7:
+            continue
+        if marker == 0x01:
+            continue
+        ln = fh.read(2)
+        if len(ln) < 2:
+            return None
+        seglen = int.from_bytes(ln, "big")
+        if seglen < 2:
+            return None
+        # SOF0/1/2/3/5/6/7/9/10/11/13/14/15 (no DHT/JPG/ DAC ni SOS)
+        if marker in (0xC0, 0xC1, 0xC2, 0xC3, 0xC5, 0xC6, 0xC7,
+                      0xC9, 0xCA, 0xCB, 0xCD, 0xCE, 0xCF):
+            data = fh.read(5)
+            if len(data) < 5:
+                return None
+            h = int.from_bytes(data[1:3], "big")
+            w = int.from_bytes(data[3:5], "big")
+            return (w, h) if w and h else None
+        fh.seek(seglen - 2, 1)
+    return None
+
+
+def _dimensions_from_head(head, ext):
+    """Parser de cabeceras para los formatos de imagen más habituales."""
+    if ext == ".png":
+        if head[:8] == b"\x89PNG\r\n\x1a\n" and head[12:16] == b"IHDR":
+            w = int.from_bytes(head[16:20], "big")
+            h = int.from_bytes(head[20:24], "big")
+            return (w, h) if w and h else None
+    elif ext == ".gif" and head[:6] in (b"GIF87a", b"GIF89a"):
+        w = int.from_bytes(head[6:8], "little")
+        h = int.from_bytes(head[8:10], "little")
+        return (w, h) if w and h else None
+    elif ext == ".bmp" and head[:2] == b"BM":
+        w = int.from_bytes(head[18:22], "little", signed=True)
+        h = int.from_bytes(head[22:26], "little", signed=True)
+        return (abs(w), abs(h)) if w and h else None
+    elif ext == ".webp" and head[:4] == b"RIFF" and head[8:12] == b"WEBP":
+        kind = head[12:16]
+        if kind == b"VP8 " and len(head) >= 30:
+            w = int.from_bytes(head[26:28], "little") & 0x3FFF
+            h = int.from_bytes(head[28:30], "little") & 0x3FFF
+            return (w, h) if w and h else None
+        if kind == b"VP8L" and len(head) >= 25 and head[20] == 0x2F:
+            bits = int.from_bytes(head[21:25], "little")
+            w = 1 + (bits & 0x3FFF)
+            h = 1 + ((bits >> 14) & 0x3FFF)
+            return (w, h)
+        if kind == b"VP8X" and len(head) >= 30:
+            w = 1 + int.from_bytes(head[24:27], "little")
+            h = 1 + int.from_bytes(head[27:30], "little")
+            return (w, h)
+    elif ext == ".svg":
+        tag = re.search(r"<svg\b[^>]*>", head.decode("utf-8", "ignore"), re.I | re.S)
+        if not tag:
+            return None
+        tag = tag.group(0)
+        w = re.search(r"""\bwidth\s*=\s*["']\s*(\d+(?:\.\d+)?)""", tag, re.I)
+        h = re.search(r"""\bheight\s*=\s*["']\s*(\d+(?:\.\d+)?)""", tag, re.I)
+        wv = float(w.group(1)) if w else None
+        hv = float(h.group(1)) if h else None
+        if not (wv and hv):
+            vb = re.search(r"""\bviewBox\s*=\s*["']\s*[-\d.]+\s+[-\d.]+\s+(\d+(?:\.\d+)?)\s+(\d+(?:\.\d+)?)""",
+                           tag, re.I)
+            if vb:
+                wv, hv = float(vb.group(1)), float(vb.group(2))
+        if wv and hv and wv > 0 and hv > 0:
+            return (round(wv), round(hv))
+    return None
+
+
+def image_dimensions(path: Path, mtime: int = None):
+    """Ancho/alto leídos de la cabecera del fichero, sin decodificarlo.
+
+    Se usa al construir el árbol de la bóveda para que el navegador pueda
+    reservar el hueco de las imágenes ANTES de descargarlas (si no, el texto
+    salta bajo el cursor mientras se hace scroll). Devuelve None si el formato
+    no es reconocido o la cabecera está truncada; nunca lanza.
+    """
+    ext = path.suffix.lower()
+    if ext not in _DIM_SUFFIXES:
+        return None
+    try:
+        st = path.stat()
+        key = (str(path), int(mtime if mtime is not None else st.st_mtime), st.st_size)
+        if key in _DIM_CACHE:
+            dims = _DIM_CACHE[key]
+            return list(dims) if dims else None
+        with path.open("rb") as fh:
+            if ext in (".jpg", ".jpeg"):
+                dims = _jpeg_dimensions(fh)
+            else:
+                dims = _dimensions_from_head(fh.read(4096), ext)
+        if len(_DIM_CACHE) > 2048:
+            _DIM_CACHE.clear()
+        _DIM_CACHE[key] = dims
+        return list(dims) if dims else None
+    except (OSError, ValueError):
+        return None
+
+
 def build_tree(base: Path, directory: Path, private_paths: set = None,
                inherited_private: bool = False) -> list:
     # `private_paths` se calcula una sola vez (en la llamada de más arriba) y
@@ -511,12 +630,18 @@ def build_tree(base: Path, directory: Path, private_paths: set = None,
                 "private_inherited": inherited_private,
             })
         else:
-            items.append({
+            item = {
                 "type": "file", "name": entry.name,
                 "ext": entry.suffix.lower().lstrip("."),
                 "path": rel,
                 "updated": mtime,
-            })
+            }
+            # Dimensiones de imagen leídas de la cabecera: el frontend las usa
+            # para reservar el hueco antes de que cargue la imagen.
+            dims = image_dimensions(entry, mtime)
+            if dims:
+                item["dims"] = dims
+            items.append(item)
     return items
 
 

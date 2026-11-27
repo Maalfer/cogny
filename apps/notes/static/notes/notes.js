@@ -15,10 +15,21 @@ let dirty = false;
 let saveTimer = null;
 let mermaidLoaded = false;
 let ED = null;             // editor CodeMirror (Live Preview)
+// ED sólo contiene el texto de LA nota que se está editando. Abrir una nota en
+// lectura NO rellena CodeMirror: hacerlo creaba cientos de widgets de live
+// preview en el mismo tick y bloqueaba la rueda durante ~1 s.
+let editorForPath = null;
 // Carpetas EXPANDIDAS (por defecto todo contraído → render instantáneo en bóvedas grandes)
 const expanded = new Set(JSON.parse(localStorage.getItem('vault-expanded') || '[]'));
 let BY_PATH = new Map();   // ruta(minúsculas) -> archivo  (búsqueda O(1) de embeds/imágenes)
 let BY_BASE = new Map();   // nombre(+/- extensión) -> archivo
+// HTML ya saneado de los bloques del live preview. CodeMirror descarta los
+// widgets que salen del viewport y los vuelve a crear al volver: sin esta
+// caché, cada vuelta repite marked + DOMPurify en el hilo principal.
+const LP_HTML_CACHE = new Map();
+const LP_CACHE_MAX = 800;
+const LP_PENDING = new Set();   // bloques esperando su postProcess en idle
+let lpFlushScheduled = false;
 let searchTimer = null;
 let dragSrc = null;         // {path, type} del elemento del árbol que se está arrastrando
 let dropTargetEl = null;    // elemento con el resaltado de "voy a soltar aquí" activo
@@ -227,22 +238,60 @@ function saveImgDimCache(){
   clearTimeout(imgDimSaveTimer);
   imgDimSaveTimer=setTimeout(()=>{ try{ localStorage.setItem('cogny-img-dims', JSON.stringify(imgDimCache)); }catch(_){} }, 400);
 }
+// El árbol del servidor ya trae `dims` (leídas de la cabecera del fichero) para
+// las imágenes de la bóveda. Así la PRIMERA apertura reserva el hueco; el
+// localStorage sigue sirviendo para imágenes externas y como fallback si el
+// árbol aún no se ha cargado.
+function dimsForImgSrc(src){
+  const cache=loadImgDimCache();
+  const hit=cache[src];
+  if(hit) return hit;
+  if(src.startsWith('/api/notes/asset?')){
+    let path=null;
+    try{ path=new URL(src, location.href).searchParams.get('path'); }catch(_){}
+    if(path){
+      const f=findFileByName(path);
+      if(f && Array.isArray(f.dims) && f.dims[0]>0 && f.dims[1]>0) return f.dims;
+    }
+  }
+  return null;
+}
 function applyImgDimHint(img){
   if(img.getAttribute('width')) return;   // ya trae tamaño explícito (p.ej. embed |400)
   const src=img.getAttribute('src')||''; if(!src) return;
-  const cache=loadImgDimCache();
-  const hit=cache[src];
-  if(hit){ img.width=hit[0]; img.height=hit[1]; }
+  const dim=dimsForImgSrc(src);
+  if(dim){ img.width=dim[0]; img.height=dim[1]; }
   img.addEventListener('load', ()=>{
     if(!img.naturalWidth) return;
-    const cur=cache[src];
+    const cache=loadImgDimCache(), cur=cache[src];
     if(cur && cur[0]===img.naturalWidth && cur[1]===img.naturalHeight) return;
     cache[src]=[img.naturalWidth, img.naturalHeight];
     saveImgDimCache();
   }, {once:true});
 }
-function postProcess(container, depth){
-  depth=depth||0;
+// Resaltar un bloque grande llega a costar cientos de ms con CPU lenta. En el
+// lector y en el live preview se reparte entre idle callbacks; en el pane de
+// impresión se mantiene síncrono para que el PDF no se quede sin resaltar.
+const HL_PENDING = [];
+let hlFlushScheduled = false;
+function scheduleHlFlush(){
+  if(hlFlushScheduled || !HL_PENDING.length) return;
+  hlFlushScheduled=true;
+  const run=()=>{
+    hlFlushScheduled=false;
+    const start=performance.now();
+    while(HL_PENDING.length && performance.now()-start<6){
+      const code=HL_PENDING.shift();
+      if(!code.isConnected) continue;
+      try{ window.hljs && hljs.highlightElement(code); }catch(e){}
+    }
+    if(HL_PENDING.length) scheduleHlFlush();
+  };
+  if(window.requestIdleCallback) requestIdleCallback(run, {timeout:150});
+  else requestAnimationFrame(run);
+}
+function postProcess(container, depth, opts){
+  depth=depth||0; opts=opts||{};
   wrapTables(container);
   // Code blocks: mermaid + syntax highlight
   let hasMermaid=false;
@@ -251,9 +300,11 @@ function postProcess(container, depth){
     const lang=(cls.match(/language-([\w-]+)/)||[])[1];
     if(lang==='mermaid'){ const pre=code.closest('pre'); const div=document.createElement('div');
       div.className='mermaid'; div.textContent=code.textContent; pre.replaceWith(div); hasMermaid=true; return; }
-    try{ window.hljs && hljs.highlightElement(code); }catch(e){}
+    if(opts.deferHighlight && window.hljs) HL_PENDING.push(code);
+    else { try{ window.hljs && hljs.highlightElement(code); }catch(e){} }
     addCopyBtn(code.closest('pre'));
   });
+  if(opts.deferHighlight) scheduleHlFlush();
   // Callouts: blockquote whose first line is [!type] Title
   container.querySelectorAll('blockquote').forEach(bq=>{
     const first=bq.querySelector('p'); if(!first) return;
@@ -597,6 +648,9 @@ async function loadTree(){
   const res=await fetch('/api/notes/tree').then(r=>r.json()).catch(()=>null);
   if(!res) return;
   TREE=res.tree; FLAT=[]; BY_PATH=new Map(); BY_BASE=new Map(); flatten(TREE);
+  // Cambió el índice (nuevos ficheros, renombrados…): el HTML cacheado del
+  // preview puede tener wikilinks marcados como "missing" o rutas viejas.
+  LP_HTML_CACHE.clear();
   renderTree(); flashSync();
 }
 // Carpetas de la raíz que NO se muestran en el árbol (sólo ocultas visualmente:
@@ -730,11 +784,15 @@ async function openNote(path, terms, opts){
   const parts=res.path.split('/');
   const noteCrumb='<span class="crumb-note" data-path="'+esc(res.path)+'" title="Localizar en el árbol">'+esc(res.name)+'</span>';
   if(parts.length>1){const fp=parts.slice(0,-1);const ch=fp.map((seg,i)=>{const p=fp.slice(0,i+1).join('/');return '<span class="crumb crumb-link" data-path="'+esc(p)+'">'+esc(seg)+'</span>';}).join('<span class="crumb"> / </span>');$('vault-title').innerHTML=ch+'<span class="crumb"> / </span>'+noteCrumb;}else{$('vault-title').innerHTML=noteCrumb;}
-  if(ED) ED.set(res.content.replace(/\n+$/, '') + '\n\n\n\n\n');  // 5 blank lines → clickable space below last block
+  if(ED && viewMode==='edit'){
+    ensureEditorContent();   // 5 líneas en blanco → espacio clicable bajo el último bloque
+    // Restaurar el foco al editor tras ED.set para evitar la ventana de fuga
+    // de foco que provoca pérdida del primer carácter al escribir rápido.
+    try { ED.view.focus(); } catch(_){}
+  } else {
+    editorForPath=null;      // el editor se llenará sólo si se cambia a edición
+  }
   dirty=false; clearTimeout(saveTimer);   // ED.set dispara onChange: ignora ese "cambio" inicial (no es edición del usuario)
-  // Restaurar el foco al editor inmediatamente tras ED.set para evitar la ventana de fuga
-  // de foco que provoca pérdida del primer carácter al escribir rápido tras cambiar de nota.
-  if(ED) try { ED.view.focus(); } catch(_){}
   setStatus('Guardado', true);
   applyViewMode();   // respeta el modo elegido (lectura por defecto) al abrir la nota
   document.querySelectorAll('.tree-row.active').forEach(r=>r.classList.remove('active'));
@@ -893,6 +951,7 @@ async function closeTab(idx){
 function jumpToMatch(terms){
   if(!ED) return;
   const list=terms.filter(Boolean); if(!list.length) return;
+  ensureEditorContent();   // venimos de un resultado de búsqueda: necesita el texto vivo
   const text=ED.getValue().toLowerCase();
   let pos=-1; list.forEach(t=>{const i=text.indexOf(t.toLowerCase()); if(i>=0&&(pos<0||i<pos))pos=i;});
   if(pos>=0){ try{ ED.view.dispatch({selection:{anchor:pos, head:pos}, scrollIntoView:true}); ED.focus(); }catch(e){} }
@@ -905,7 +964,7 @@ async function prepareExportHtml(it, opts){
   opts = opts || {};
   if(!current || current.path!==it.path){ await openNote(it.path); await new Promise(r=>setTimeout(r,150)); }
   const pp=$('print-pane');
-  pp.innerHTML=renderMarkdown(ED?ED.getValue():((current&&current.content)||'')); postProcess(pp,0);
+  pp.innerHTML=renderMarkdown(editorText()); postProcess(pp,0);
   await new Promise(r=>setTimeout(r,250));   // deja que rendericen KaTeX / imágenes
   // Las imágenes del vault se sirven con sesión y el Chromium que IMPRIME no la
   // tiene (corre sin cookies y con `script-src 'none'` en el propio documento,
@@ -1372,7 +1431,43 @@ $('theme-html').addEventListener('keydown', e=>{
 function cssEsc(s){return (window.CSS&&CSS.escape)?CSS.escape(s):s.replace(/["\\]/g,'\\$&');}
 // Renderiza UN bloque de markdown dentro del editor live-preview (reutiliza todo
 // el pipeline: marked + KaTeX + resaltado + callouts + embeds/imágenes).
-function renderBlockLP(src, container){ container.innerHTML=renderMarkdown(src); postProcess(container,0); }
+function scheduleLPFlush(){
+  if(lpFlushScheduled || !LP_PENDING.size) return;
+  lpFlushScheduled=true;
+  const run=()=>{
+    lpFlushScheduled=false;
+    const start=performance.now();
+    for(const el of [...LP_PENDING]){
+      LP_PENDING.delete(el);
+      if(!el.isConnected) continue;
+      try{ postProcess(el,0,{deferHighlight:true}); }catch(_){}
+      if(performance.now()-start>8 && LP_PENDING.size) break;
+    }
+    if(LP_PENDING.size) scheduleLPFlush();
+  };
+  if(window.requestIdleCallback) requestIdleCallback(run, {timeout:150});
+  else requestAnimationFrame(run);
+}
+function renderBlockLP(src, container){
+  let html=LP_HTML_CACHE.get(src);
+  if(html===undefined){
+    html=renderMarkdown(src);
+    LP_HTML_CACHE.set(src, html);
+    if(LP_HTML_CACHE.size>LP_CACHE_MAX) LP_HTML_CACHE.delete(LP_HTML_CACHE.keys().next().value);
+  }
+  container.innerHTML=html;
+  // Reservar el hueco de las imágenes ya en este tick (con las dims del
+  // servidor). El resto del adorno (hljs, callouts, wikilinks, Mermaid…) se
+  // reparte entre varios idle callbacks: antes corría dentro de ED.set.
+  container.querySelectorAll('img').forEach(img=>{
+    const s=img.getAttribute('src')||'';
+    if(!/^(https?:|data:|\/)/.test(s)){
+      const f=findFileByName(decodeURIComponent(s)); if(f) img.src=assetUrl(f.path);
+    }
+    applyImgDimHint(img);
+  });
+  LP_PENDING.add(container); scheduleLPFlush();
+}
 // Lightbox: ver una imagen en grande (móvil y escritorio).
 function openLightbox(src){ const lb=$('img-lightbox'); lb.querySelector('img').src=src; lb.classList.add('show'); lb.setAttribute('aria-hidden','false'); }
 function closeLightbox(){ const lb=$('img-lightbox'); lb.classList.remove('show'); lb.setAttribute('aria-hidden','true'); lb.querySelector('img').removeAttribute('src'); }
@@ -1384,7 +1479,7 @@ function onEdit(){ dirty=true; setStatus('Editando…',false);
 async function saveNow(){
   if(!CAN_WRITE){ dirty=false; return; }
   if(!current||!dirty) return; clearTimeout(saveTimer);
-  const content=(ED?ED.getValue():current.content).replace(/\n+$/, ''); current.content=content; dirty=false; setStatus('Guardando…',false);
+  const content=editorText().replace(/\n+$/, ''); current.content=content; dirty=false; setStatus('Guardando…',false);
   const res=await api('/api/notes/save',{path:current.path, content});
   if(res.success) setStatus('Guardado', true); else { setStatus('Error al guardar',false); dirty=true; }
 }
@@ -1413,12 +1508,125 @@ function setScrollFrac(mode, frac){
   const max=el.scrollHeight-el.clientHeight;
   el.scrollTop = max>0 ? frac*max : 0;
 }
+/* El editor se carga bajo demanda: en modo lectura no hace falta ED.set(). */
+function ensureEditorContent(){
+  if(!ED || !current) return;
+  if(editorForPath===current.path) return;
+  ED.set(current.content.replace(/\n+$/, '') + '\n\n\n\n\n');
+  editorForPath=current.path;
+  dirty=false; clearTimeout(saveTimer);
+}
+// Texto vivo del editor SOLO si corresponde a la nota abierta; si no, el
+// contenido de `current` (que es la fuente de verdad en modo lectura).
+function editorText(){
+  return (ED && current && editorForPath===current.path)
+    ? ED.getValue() : ((current&&current.content)||'');
+}
+
+/* Render del lector por trozos. `renderMarkdown()` de una nota entera hacía
+   marked + DOMPurify de golpe en un solo tick (hasta 2 s con CPU ×6 en una
+   nota de 60 KB): si rodías justo al abrirla, la rueda se quedaba esperando.
+   Aquí se tokeniza una vez, se agrupan tokens en trozos de ~2 KB y se sanea/
+   monta cada trozo en su propio frame. El HTML saneado se cachea por nota. */
+const READER_CHUNK_CACHE = new Map();
+const READER_CACHE_MAX = 12;
+const READER_BUDGET_MS = 6;
+let readerRenderSeq = 0;
+let readerCleanup = null;
+function readerHash(s){
+  let h=2166136261;
+  for(let i=0;i<s.length;i++){ h^=s.charCodeAt(i); h=Math.imul(h,16777619); }
+  return (h>>>0).toString(36);
+}
+function readerChunks(md){
+  const key=readerHash(md)+':'+md.length;
+  if(READER_CHUNK_CACHE.has(key)){
+    const hit=READER_CHUNK_CACHE.get(key);
+    READER_CHUNK_CACHE.delete(key); READER_CHUNK_CACHE.set(key,hit);
+    return hit;
+  }
+  let entry;
+  try{
+    const {body,props}=parseFrontmatter(md);
+    const tokens=marked.lexer(extractFootnotes(body));
+    const links=tokens.links||{};
+    let prefix='';
+    if(props){ prefix='<div class="note-props"><table>';
+      props.forEach(([k,v])=>{prefix+=`<tr><th>${esc(k)}</th><td>${esc(v)}</td></tr>`;});
+      prefix+='</table></div>'; }
+    const raw=[]; let group=[], size=0;
+    const flush=()=>{
+      if(!group.length) return;
+      const arr=group.slice(); arr.links=links;
+      raw.push(marked.parser(arr)); group=[]; size=0;
+    };
+    tokens.forEach(t=>{
+      if(group.length && size+t.raw.length>2000) flush();
+      group.push(t); size+=t.raw.length;
+      if(t.raw.length>=2000) flush();
+    });
+    flush();
+    if(prefix){ if(raw.length) raw[0]=prefix+raw[0]; else raw.unshift(prefix); }
+    // `safe` se rellena perezosamente: DOMPurify corre en el frame en que se
+    // monta cada trozo, no de golpe antes del primer pintado.
+    entry={raw, safe:new Array(raw.length)};
+  }catch(_){ entry={raw:[renderMarkdown(md)], safe:[null]}; }
+  READER_CHUNK_CACHE.set(key,entry);
+  if(READER_CHUNK_CACHE.size>READER_CACHE_MAX) READER_CHUNK_CACHE.delete(READER_CHUNK_CACHE.keys().next().value);
+  return entry;
+}
 function renderReader(scrollFrac){
   const rd=$('cm-reader'); if(!rd) return;
+  if(readerCleanup) readerCleanup();
+  const seq=++readerRenderSeq;
   const md=(current&&current.content)||'';
-  rd.innerHTML=renderMarkdown(md); postProcess(rd,0);
-  if(NF.open && viewMode==='read') nfMarkReader(false);   // la lupa sobrevive al cambio de nota/modo
-  rd.scrollTop = scrollFrac ? scrollFrac*Math.max(0, rd.scrollHeight-rd.clientHeight) : 0;
+  const entry=readerChunks(md), chunks=entry.raw;
+  let i=0, userScrolled=false;
+  const onUserScroll=()=>{ userScrolled=true; };
+  const cleanup=()=>{
+    rd.removeEventListener('wheel', onUserScroll);
+    rd.removeEventListener('touchstart', onUserScroll);
+    rd.removeEventListener('keydown', onUserScroll);
+    if(readerCleanup===cleanup) readerCleanup=null;
+  };
+  readerCleanup=cleanup;
+  rd.addEventListener('wheel', onUserScroll, {passive:true});
+  rd.addEventListener('touchstart', onUserScroll, {passive:true});
+  rd.addEventListener('keydown', onUserScroll);
+  rd.innerHTML=''; rd.dataset.renderState='loading';
+  const applyFrac=()=>{
+    if(!userScrolled && scrollFrac){
+      const max=Math.max(0, rd.scrollHeight-rd.clientHeight);
+      rd.scrollTop=scrollFrac*max;
+    }
+  };
+  const step=()=>{
+    if(seq!==readerRenderSeq || !rd.isConnected){ cleanup(); return; }
+    const start=performance.now();
+    while(i<chunks.length && performance.now()-start<READER_BUDGET_MS){
+      const idx=i++;
+      let html=entry.safe[idx];
+      if(!html){ html=DOMPurify.sanitize(chunks[idx], SANITIZE_CONFIG); entry.safe[idx]=html; }
+      const tpl=document.createElement('template');
+      tpl.innerHTML=html;
+      // Montamos el trozo YA pegado al lector: postProcess necesita que los
+      // nodos estén en el documento para Mermaid y las imágenes midan bien.
+      const box=document.createElement('div');
+      while(tpl.content.firstChild) box.appendChild(tpl.content.firstChild);
+      rd.appendChild(box);
+      try{ postProcess(box,0,{deferHighlight:true}); }catch(_){}
+      while(box.firstChild) rd.insertBefore(box.firstChild, box);
+      box.remove();
+    }
+    applyFrac();
+    if(i<chunks.length) requestAnimationFrame(step);
+    else{
+      cleanup(); rd.dataset.renderState='done';
+      if(NF.open && viewMode==='read') nfMarkReader(false);   // la lupa sobrevive al cambio de nota/modo
+      applyFrac();
+    }
+  };
+  requestAnimationFrame(step);
 }
 function applyViewMode(scrollFrac){
   const btn=$('btn-view-toggle'), host=$('cm-host'), rd=$('cm-reader');
@@ -1430,6 +1638,7 @@ function applyViewMode(scrollFrac){
   if(rd) rd.style.display = reading ? 'block' : 'none';
   if(reading) renderReader(scrollFrac);
   else if(ED){
+    ensureEditorContent();
     if(scrollFrac) setScrollFrac('edit', scrollFrac);
     try { ED.view.focus(); } catch(_){}
   }
@@ -1440,7 +1649,8 @@ function toggleViewMode(){
   if(!CAN_WRITE) return;   // sin escritura no hay modo edición
   const frac = scrollFracOf(viewMode);
   // Al salir de edición, sincroniza el contenido más reciente del editor antes de renderizar.
-  if(viewMode==='edit' && ED && current) current.content = ED.getValue().replace(/\n+$/, '');
+  if(viewMode==='edit' && ED && current && editorForPath===current.path)
+    current.content = ED.getValue().replace(/\n+$/, '');
   viewMode = viewMode==='read' ? 'edit' : 'read';
   localStorage.setItem('cogny-view-mode', viewMode);
   applyViewMode(frac);
@@ -2563,7 +2773,8 @@ async function deleteImage(info){
   setStatus('Borrando imagen…', false);
   const res=await api('/api/notes/delete',{path:info.path});
   if(res && res.error){ alert(res.error); setStatus('Error al borrar', false); return; }
-  if(ED) ED.set(stripImageRefs(ED.getValue(), info.name));
+  const text=stripImageRefs(editorText(), info.name);
+  if(ED && editorForPath===current.path) ED.set(text); else current.content=text;
   dirty=true; await saveNow();
   await loadTree();
   setStatus('Imagen borrada', true);

@@ -117,6 +117,37 @@ class TreeTests(VaultTestCase):
         self.assertNotIn(".oculto", tree)
 
 
+class ImageDimensionsTests(VaultTestCase):
+    """El árbol trae el tamaño de las imágenes para reservar hueco al renderizar."""
+
+    def test_png_y_jpeg_leen_dimensiones_de_la_cabecera(self):
+        root = vault.root()
+        png = (b"\x89PNG\r\n\x1a\n\x00\x00\x00\x0dIHDR"
+               + (12).to_bytes(4, "big") + (34).to_bytes(4, "big"))
+        jpeg = (b"\xff\xd8\xff\xc0\x00\x11\x08"
+                + (10).to_bytes(2, "big") + (20).to_bytes(2, "big") + b"\x00\x01\x01\x00")
+        (root / "foto.png").write_bytes(png)
+        (root / "foto.jpg").write_bytes(jpeg)
+        self.assertEqual(vault.image_dimensions(root / "foto.png"), [12, 34])
+        self.assertEqual(vault.image_dimensions(root / "foto.jpg"), [20, 10])
+        tree = {item["name"]: item for item in vault.build_tree(root, root)}
+        self.assertEqual(tree["foto.png"]["dims"], [12, 34])
+        self.assertEqual(tree["foto.jpg"]["dims"], [20, 10])
+
+    def test_svg_con_viewbox(self):
+        root = vault.root()
+        (root / "vector.svg").write_text('<svg viewBox="0 0 32 16"><rect/></svg>', encoding="utf-8")
+        self.assertEqual(vault.image_dimensions(root / "vector.svg"), [32, 16])
+
+    def test_cabecera_truncada_o_formato_desconocido_no_rompe_el_arbol(self):
+        root = vault.root()
+        (root / "rota.png").write_bytes(b"\x89PNG")
+        (root / "doc.pdf").write_bytes(b"%PDF-1.7")
+        tree = {item["name"]: item for item in vault.build_tree(root, root)}
+        self.assertNotIn("dims", tree["rota.png"])
+        self.assertNotIn("dims", tree["doc.pdf"])
+
+
 class StatsTests(VaultTestCase):
     def test_cuenta_notas_imagenes_y_carpetas(self):
         root = vault.root()
