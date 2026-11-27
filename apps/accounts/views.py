@@ -118,7 +118,9 @@ def change_password(request):
 @require_POST
 @json_body
 def set_theme(request):
-    theme = request.data.get("theme", "dark")
+    # `as_text` evita que un array/objeto en el JSON reviente el `in dict`
+    # de abajo con un TypeError (500 en vez de un 400).
+    theme = as_text(request.data.get("theme", "dark"), "")
     if theme not in dict(User.THEME_CHOICES):
         return _err("Tema inválido")
     request.user.theme = theme
@@ -133,7 +135,7 @@ def set_theme(request):
 @json_body
 def set_public_theme(request):
     """Tema de quien entra sin sesión (enlace público y notas compartidas)."""
-    theme = request.data.get("theme", User.PUBLIC_THEME_SAME)
+    theme = as_text(request.data.get("theme", User.PUBLIC_THEME_SAME), "")
     if theme not in dict(User.PUBLIC_THEME_CHOICES):
         return _err("Tema inválido")
     request.user.public_theme = theme

@@ -307,9 +307,13 @@ class AccountTests(VaultTestCase):
         self.assertEqual(resp.status_code, 200)
         self.assertTemplateUsed(resp, "accounts/settings.html")
         html = resp.content.decode()
-        # El propietario ve las tres secciones y el hueco donde el JS pinta.
+        # El propietario ve los dos selectores de tema y los enlaces maestros.
         self.assertIn('id="settings-theme-picker"', html)
-        self.assertIn('id="shared-links-list"', html)
+        self.assertIn('id="settings-public-theme-picker"', html)
+        self.assertIn('id="kn-card"', html)
+        # Los enlaces compartidos caducan: ya no se listan en Ajustes.
+        self.assertNotIn('id="shared-links-list"', html)
+        self.assertNotIn("Todavía no has compartido ninguna nota", html)
         # Y ya no queda rastro del modal en el layout común.
         self.assertNotIn('id="settings-modal"', html)
 
@@ -378,6 +382,33 @@ class AccountTests(VaultTestCase):
         self.assertIn('id="settings-public-theme-picker"', html)
         self.assertIn('data-theme="same"', html)
         self.assertIn("Igual que el mío", html)
+
+    def test_cambiar_tema_renueva_la_cache_del_visitante(self):
+        """Calentar la cache y cambiar el tema no debe dejar el valor viejo."""
+        from apps.core.middleware import GlobalContextMiddleware
+
+        # Con «same», el tema público resuelve al personal (dark).
+        self.assertEqual(GlobalContextMiddleware._owner_theme(), "dark")
+        self.assertEqual(GlobalContextMiddleware._public_theme(), "dark")
+        self.assertEqual(self.json_post("/api/profile/set-public-theme",
+                                         {"theme": "light"}).status_code, 200)
+        self.assertEqual(GlobalContextMiddleware._public_theme(), "light")
+        self.assertEqual(self.json_post("/api/profile/set-public-theme",
+                                         {"theme": "same"}).status_code, 200)
+        self.assertEqual(GlobalContextMiddleware._public_theme(), "dark")
+        # «Igual que el mío» depende del tema personal: al cambiar éste hay
+        # que tirar también la caché pública, no sólo la del dueño.
+        self.assertEqual(self.json_post("/api/profile/set-theme",
+                                         {"theme": "pink"}).status_code, 200)
+        self.assertEqual(GlobalContextMiddleware._owner_theme(), "pink")
+        self.assertEqual(GlobalContextMiddleware._public_theme(), "pink")
+
+    def test_temas_rechazan_valores_que_no_son_texto(self):
+        """Un array u objeto en el JSON daba un 500 al mirar si era choice."""
+        for url in ("/api/profile/set-theme", "/api/profile/set-public-theme"):
+            for value in (["light"], {"tema": "light"}):
+                self.assertEqual(
+                    self.json_post(url, {"theme": value}).status_code, 400, url)
 
     def test_el_propietario_crea_un_invitado_de_solo_lectura(self):
         resp = self.json_post("/api/users/create", {

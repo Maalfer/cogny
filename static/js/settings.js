@@ -55,10 +55,8 @@
     setTimeout(() => { btn.innerHTML = prev; btn.classList.remove('copied'); }, 1400);
   }
 
-  const iconOpenTab = '<svg viewBox="0 0 24 24" fill="currentColor"><path d="M19 19H5V5h7V3H5a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2v-7h-2v7zM14 3v2h3.59l-9.83 9.83 1.41 1.41L19 6.41V10h2V3h-7z"/></svg>';
   const iconCopyLink = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="9" y="9" width="13" height="13" rx="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></svg>';
   const iconCheck = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round"><path d="M20 6 9 17l-5-5"/></svg>';
-  const iconGlobe = '<svg viewBox="0 0 24 24" fill="currentColor"><path d="M12 2a10 10 0 1 0 0 20 10 10 0 0 0 0-20zm6.93 6h-2.95a15.7 15.7 0 0 0-1.38-3.56A8.03 8.03 0 0 1 18.93 8zM12 4.04c.83 1.2 1.48 2.53 1.91 3.96h-3.82c.43-1.43 1.08-2.76 1.91-3.96zM4.26 14a7.97 7.97 0 0 1 0-4h3.38a16.6 16.6 0 0 0 0 4H4.26zm.81 2h2.95c.32 1.25.78 2.45 1.38 3.56A7.99 7.99 0 0 1 5.07 16zm2.95-8H5.07a7.99 7.99 0 0 1 4.33-3.56A15.7 15.7 0 0 0 8.02 8zM12 19.96a15.7 15.7 0 0 1-1.91-3.96h3.82c-.43 1.43-1.08 2.76-1.91 3.96zM14.34 14H9.66a14.5 14.5 0 0 1 0-4h4.68a14.5 14.5 0 0 1 0 4zm.29 5.56c.6-1.11 1.06-2.31 1.38-3.56h2.95a7.99 7.99 0 0 1-4.33 3.56zM16.36 14a16.6 16.6 0 0 0 0-4h3.38a7.97 7.97 0 0 1 0 4h-3.38z"/></svg>';
   const iconTrash = '<svg viewBox="0 0 24 24" fill="currentColor"><path d="M6 19a2 2 0 0 0 2 2h8a2 2 0 0 0 2-2V7H6v12zM19 4h-3.5l-1-1h-5l-1 1H5v2h14V4z"/></svg>';
   const iconKey = '<svg viewBox="0 0 24 24" fill="currentColor"><path d="M12.65 10A5.99 5.99 0 0 0 7 6a6 6 0 1 0 5.65 8H17v4h4v-4h2v-4H12.65zM7 15a3 3 0 1 1 0-6 3 3 0 0 1 0 6z"/></svg>';
 
@@ -117,126 +115,6 @@
         toast(res && res.error ? res.error : 'Tema público aplicado', !(res && res.error));
       } catch (_) {
         toast('No se ha podido guardar el tema público', false);
-      }
-    });
-  }
-
-  /* ══════════════════════ Enlaces compartidos ══════════════════════ */
-  const sharedList = $('shared-links-list');
-
-  // Cuenta atrás de los enlaces editables. El servidor manda `expires_at`
-  // (ISO); con eso la fila se actualiza cada segundo sin volver a pedir la
-  // lista, y al llegar a cero se retira sola (el enlace ya no está activo).
-  let shareTicker = null;
-
-  function fmtShareRemaining(sec) {
-    sec = Math.max(0, Math.ceil(sec));
-    const h = Math.floor(sec / 3600);
-    const m = Math.floor((sec % 3600) / 60);
-    const s = sec % 60;
-    return h ? h + ' h ' + String(m).padStart(2, '0') + ' min ' + String(s).padStart(2, '0') + ' s'
-             : m + ':' + String(s).padStart(2, '0');
-  }
-
-  function shareExpiryLabel(s) {
-    if (!s.expires_at) return ' · Sólo lectura · sin caducidad';
-    const left = (Date.parse(s.expires_at) - Date.now()) / 1000;
-    return ' · Editable · caduca en <span class="share-remaining">' +
-           fmtShareRemaining(left) + '</span>';
-  }
-
-  function updateShareCountdowns() {
-    let expired = 0;
-    sharedList.querySelectorAll('.stx-item[data-expires]').forEach(item => {
-      const end = Number(item.dataset.expires);
-      if (!end) return;
-      const left = (end - Date.now()) / 1000;
-      if (left <= 0) { item.remove(); expired++; return; }
-      const el = item.querySelector('.share-remaining');
-      if (el) el.textContent = fmtShareRemaining(left);
-    });
-    if (expired) {
-      if (!sharedList.children.length) $('shared-links-empty').style.display = 'flex';
-      toast(expired === 1 ? 'Un enlace ha caducado y ya no está activo'
-                          : expired + ' enlaces han caducado y ya no están activos');
-    }
-  }
-
-  function startShareTicker() {
-    stopShareTicker();
-    shareTicker = setInterval(updateShareCountdowns, 1000);
-  }
-
-  function stopShareTicker() {
-    if (shareTicker) { clearInterval(shareTicker); shareTicker = null; }
-  }
-
-  function renderSharedLinks(shares) {
-    if (!shares.length) {
-      stopShareTicker();
-      sharedList.innerHTML = '';
-      $('shared-links-empty').style.display = 'flex';
-      return;
-    }
-    $('shared-links-empty').style.display = 'none';
-    sharedList.innerHTML = shares.map(s => {
-      const end = s.expires_at ? (Date.parse(s.expires_at) || 0) : 0;
-      return `
-      <div class="stx-item" data-path="${esc(s.path)}" data-url="${esc(s.url)}" data-expires="${end}">
-        <div class="stx-item-info">
-          <div class="stx-item-name"><span>${esc(s.name)}</span></div>
-          <div class="stx-item-meta">${iconGlobe}<span>Público${shareExpiryLabel(s)} · ${esc(s.path)}</span></div>
-        </div>
-        <div class="stx-item-actions">
-          <button class="stx-btn stx-open" title="Abrir esta nota" aria-label="Abrir la nota ${esc(s.name)}">${iconOpenTab}</button>
-          <button class="stx-btn stx-copy" title="Copiar enlace" aria-label="Copiar el enlace de ${esc(s.name)}">${iconCopyLink}</button>
-          <button class="stx-btn stx-revoke" title="Dejar de compartir" aria-label="Dejar de compartir ${esc(s.name)}">${iconTrash}</button>
-        </div>
-      </div>`;
-    }).join('');
-    startShareTicker();
-  }
-
-  async function loadSharedLinks() {
-    if (!sharedList) return;
-    const loading = $('shared-links-loading');
-    stopShareTicker();
-    loading.style.display = '';
-    sharedList.innerHTML = '';
-    $('shared-links-empty').style.display = 'none';
-    try {
-      const res = await fetch('/api/notes/share/list').then(r => r.json());
-      renderSharedLinks(res.shares || []);
-    } catch (_) {
-      $('shared-links-empty').style.display = 'flex';
-      toast('No se han podido cargar los enlaces compartidos', false);
-    }
-    loading.style.display = 'none';
-  }
-
-  if (sharedList) {
-    sharedList.addEventListener('click', async e => {
-      const item = e.target.closest('.stx-item');
-      if (!item) return;
-      const path = item.dataset.path, url = item.dataset.url;
-
-      if (e.target.closest('.stx-open')) {
-        // La bóveda abre la nota que le llegue en ?open=… (ver notes.js).
-        location.href = '/?open=' + encodeURIComponent(path);
-
-      } else if (e.target.closest('.stx-copy')) {
-        const btn = e.target.closest('.stx-copy');
-        await copyToClipboard(url);
-        flashCopied(btn, iconCopyLink);
-        toast('Enlace copiado');
-
-      } else if (e.target.closest('.stx-revoke')) {
-        if (!confirm('¿Dejar de compartir esta nota? El enlace actual dejará de funcionar.')) return;
-        const res = await api('/api/notes/share/revoke', { path });
-        if (res.error) { toast(res.error, false); return; }
-        item.remove();
-        if (!sharedList.children.length) $('shared-links-empty').style.display = 'flex';
-        toast('Nota despublicada');
       }
     });
   }
@@ -322,6 +200,5 @@
   }
 
   /* ── Arranque ── */
-  loadSharedLinks();
   if (knCard) knLoadLinks();
 })();
