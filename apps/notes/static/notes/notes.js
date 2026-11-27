@@ -1537,26 +1537,35 @@ function nfMarkReader(scroll){
     while(lo<hi){ const mid=(lo+hi+1)>>1; if(offsets[mid]<=pos) lo=mid; else hi=mid-1; }
     return lo;
   };
-  const edits=[];
+  // Un mismo nodo de texto puede tener varias coincidencias: hay que reconstruir
+  // ese nodo de una sola vez. Hacer un replaceChild por coincidencia deja el
+  // nodo ya descolgado y el segundo replaceChild revienta.
+  const byNode=new Map();
   NF.matches.forEach((m,i)=>{
     const first=nodeAt(m.from), last=nodeAt(Math.max(m.from,m.to-1));
     for(let k=first;k<=last;k++){
       const base=offsets[k], len=nodes[k].nodeValue.length;
       const a=Math.max(m.from,base)-base, b=Math.min(m.to,base+len)-base;
-      if(b>a) edits.push({k,a,b,active:i===NF.index});
+      if(b<=a) continue;
+      if(!byNode.has(k)) byNode.set(k,[]);
+      byNode.get(k).push({a,b,active:i===NF.index});
     }
   });
-  edits.sort((x,y)=>y.k-x.k || y.a-x.a);
-  edits.forEach(e=>{
-    const node=nodes[e.k], val=node.nodeValue;
-    const frag=document.createDocumentFragment();
-    if(e.a>0) frag.appendChild(document.createTextNode(val.slice(0,e.a)));
-    const mark=document.createElement('mark');
-    mark.className='note-find-hit'+(e.active?' is-active':'');
-    mark.textContent=val.slice(e.a,e.b);
-    frag.appendChild(mark);
-    if(e.b<val.length) frag.appendChild(document.createTextNode(val.slice(e.b)));
-    node.parentNode.replaceChild(frag,node);
+  [...byNode.entries()].map(([k,ranges])=>({k,ranges})).sort((x,y)=>y.k-x.k).forEach(g=>{
+    const node=nodes[g.k], val=node.nodeValue, frag=document.createDocumentFragment();
+    g.ranges.sort((a,b)=>a.a-b.a);
+    let pos=0;
+    g.ranges.forEach(r=>{
+      if(r.a<pos) return;
+      if(r.a>pos) frag.appendChild(document.createTextNode(val.slice(pos,r.a)));
+      const mark=document.createElement('mark');
+      mark.className='note-find-hit'+(r.active?' is-active':'');
+      mark.textContent=val.slice(r.a,r.b);
+      frag.appendChild(mark);
+      pos=r.b;
+    });
+    if(pos<val.length) frag.appendChild(document.createTextNode(val.slice(pos)));
+    if(node.parentNode) node.parentNode.replaceChild(frag,node);
   });
   nfUpdateUI();
   if(scroll && NF.matches.length){
