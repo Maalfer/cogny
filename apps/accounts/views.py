@@ -11,6 +11,7 @@ from django.shortcuts import redirect, render
 from django.views.decorators.http import require_POST
 
 from apps.core.api import as_int, as_optional_text, as_text, error_response as _err, json_body
+from apps.core.middleware import invalidate_theme_cache
 
 from . import services
 from .models import User
@@ -122,6 +123,22 @@ def set_theme(request):
         return _err("Tema inválido")
     request.user.theme = theme
     request.user.save(update_fields=["theme"])
+    invalidate_theme_cache()
+    return JsonResponse({"success": True})
+
+
+@login_required
+@require_owner
+@require_POST
+@json_body
+def set_public_theme(request):
+    """Tema de quien entra sin sesión (enlace público y notas compartidas)."""
+    theme = request.data.get("theme", User.PUBLIC_THEME_SAME)
+    if theme not in dict(User.PUBLIC_THEME_CHOICES):
+        return _err("Tema inválido")
+    request.user.public_theme = theme
+    request.user.save(update_fields=["public_theme"])
+    invalidate_theme_cache()
     return JsonResponse({"success": True})
 
 

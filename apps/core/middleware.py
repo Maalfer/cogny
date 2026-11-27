@@ -7,10 +7,21 @@ from django.http import HttpResponse
 from django.utils.deprecation import MiddlewareMixin
 
 # Cache corta: evita una consulta a BD en cada petición anónima (lector
-# público de /conocimiento, notas compartidas, login...) sin dejar el tema
-# del propietario desactualizado más de unos segundos tras cambiarlo.
+# público de /conocimiento, notas compartidas, login...) sin dejar los temas
+# del propietario desactualizados más de unos segundos tras cambiarlos.
 _OWNER_THEME_CACHE_KEY = "cogny:owner_theme"
-_OWNER_THEME_CACHE_TTL = 30
+_PUBLIC_THEME_CACHE_KEY = "cogny:public_theme"
+_THEME_CACHE_TTL = 30
+
+
+def invalidate_theme_cache():
+    """Llamar al guardar cualquiera de los dos temas del propietario.
+
+    Se tiran los dos: si el público está en «same», cambiar el personal tiene
+    que cambiar también lo que ven los visitantes.
+    """
+    cache.delete(_OWNER_THEME_CACHE_KEY)
+    cache.delete(_PUBLIC_THEME_CACHE_KEY)
 
 
 class GlobalContextMiddleware(MiddlewareMixin):
@@ -18,16 +29,16 @@ class GlobalContextMiddleware(MiddlewareMixin):
 
     Con sesión: gana el tema guardado en la cuenta de quien ha entrado.
     Sin sesión (enlace de /conocimiento, nota compartida, login...): se
-    aplica siempre el tema que el propietario tiene elegido ahora mismo,
-    no una preferencia local del visitante — así todos ven la web "como la
-    tiene puesta" el dueño, entren por donde entren.
+    aplica el tema público que el propietario elige en Ajustes, no una
+    preferencia local del visitante. Es independiente del tema personal:
+    el dueño puede leer con Drácula y dejar el enlace en Alto contraste.
     """
 
     def process_request(self, request):
         if request.user.is_authenticated and getattr(request.user, "theme", None):
             theme = request.user.theme
         else:
-            theme = self._owner_theme()
+            theme = self._public_theme()
         request.bh_theme = theme
         return None
 
@@ -42,7 +53,24 @@ class GlobalContextMiddleware(MiddlewareMixin):
                 .first()
                 or "dark"
             )
-            cache.set(_OWNER_THEME_CACHE_KEY, theme, _OWNER_THEME_CACHE_TTL)
+            cache.set(_OWNER_THEME_CACHE_KEY, theme, _THEME_CACHE_TTL)
+        return theme
+
+    @classmethod
+    def _public_theme(cls):
+        from apps.accounts.models import User
+
+        theme = cache.get(_PUBLIC_THEME_CACHE_KEY)
+        if theme is None:
+            theme = (
+                User.objects.filter(role=User.ROLE_OWNER)
+                .values_list("public_theme", flat=True)
+                .first()
+                or User.PUBLIC_THEME_SAME
+            )
+            cache.set(_PUBLIC_THEME_CACHE_KEY, theme, _THEME_CACHE_TTL)
+        if theme == User.PUBLIC_THEME_SAME:
+            return cls._owner_theme()
         return theme
 
     def process_response(self, request, response):

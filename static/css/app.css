@@ -952,6 +952,13 @@ a{ touch-action: manipulation; }
 .pf-theme-swatch svg{ width: 18px; height: 18px; }
 .pf-theme-dark{ background: #0a0a0f; color: #c5cbe3; border: 1px solid #2a2a36; }
 .pf-theme-light{ background: #fff;    color: #f59e0b; border: 1px solid #d6dae4; }
+/* «Igual que el mío»: mitad oscura, mitad amarilla, para distinguirlo del
+   tema Oscuro de al lado en el selector del enlace público. */
+.pf-theme-same{
+  background: linear-gradient(135deg, #111 50%, #ffd400 50%);
+  color: #fff;
+  border: 1px solid var(--border);
+}
 .pf-theme-name{
   flex: 1;
   text-align: left;
@@ -2572,3 +2579,4 @@ html.kb-open .notes-body .vault{ padding-bottom: 0; }
   color: #ffd400;
   border: 1px solid var(--border);
 }
+:root[data-theme="alto-contraste"] .pf-theme-same{ border: 1px solid var(--border); }

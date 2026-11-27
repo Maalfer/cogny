@@ -338,6 +338,47 @@ class AccountTests(VaultTestCase):
         self.assertIn('data-theme="alto-contraste"', html)
         self.assertIn("Alto contraste", html)
 
+    def test_tema_publico_es_independiente_del_personal(self):
+        self.assertEqual(self.json_post("/api/profile/set-theme",
+                                         {"theme": "dracula"}).status_code, 200)
+        self.assertEqual(self.json_post("/api/profile/set-public-theme",
+                                         {"theme": "light"}).status_code, 200)
+        self.user.refresh_from_db()
+        self.assertEqual(self.user.theme, "dracula")
+        self.assertEqual(self.user.public_theme, "light")
+        # Un visitante sin sesión ve SOLO el tema público, no el del dueño.
+        self.client.logout()
+        resp = self.client.get("/")
+        self.assertEqual(resp.context["bh_theme"], "light")
+        self.assertEqual(resp.cookies["bh_theme"].value, "light")
+
+    def test_tema_publico_por_defecto_sigue_al_personal(self):
+        """«Igual que el mío» conserva el comportamiento de antes."""
+        self.assertEqual(self.user.public_theme, User.PUBLIC_THEME_SAME)
+        self.assertEqual(self.json_post("/api/profile/set-theme",
+                                         {"theme": "pink"}).status_code, 200)
+        self.client.logout()
+        resp = self.client.get("/")
+        self.assertEqual(resp.context["bh_theme"], "pink")
+
+    def test_tema_publico_solo_lo_cambia_el_propietario(self):
+        self.assertEqual(self.json_post("/api/profile/set-public-theme",
+                                         {"theme": "inventado"}).status_code, 400)
+        viewer = self.make_user("lector", role=User.ROLE_VIEWER)
+        self.client.force_login(viewer)
+        self.assertEqual(self.json_post("/api/profile/set-public-theme",
+                                         {"theme": "light"}).status_code, 403)
+        viewer.refresh_from_db()
+        self.assertEqual(viewer.public_theme, User.PUBLIC_THEME_SAME)
+        self.assertNotIn('id="settings-public-theme-picker"',
+                         self.client.get("/settings/").content.decode())
+
+    def test_selector_de_tema_publico_aparece_en_ajustes(self):
+        html = self.client.get("/settings/").content.decode()
+        self.assertIn('id="settings-public-theme-picker"', html)
+        self.assertIn('data-theme="same"', html)
+        self.assertIn("Igual que el mío", html)
+
     def test_el_propietario_crea_un_invitado_de_solo_lectura(self):
         resp = self.json_post("/api/users/create", {
             "username": "lector", "password": "clave-larga-1", "role": "viewer"})

@@ -53,8 +53,8 @@
           <svg viewBox="0 0 24 24" fill="currentColor"><path d="M12 3a9 9 0 0 0 0 18c.83 0 1.5-.67 1.5-1.5 0-.39-.15-.74-.39-1.01-.24-.26-.39-.61-.39-.99 0-.83.67-1.5 1.5-1.5H16a5 5 0 0 0 5-5c0-4.42-4.03-8-9-8zm-5.5 9a1.5 1.5 0 1 1 0-3 1.5 1.5 0 0 1 0 3zm3-4a1.5 1.5 0 1 1 0-3 1.5 1.5 0 0 1 0 3zm5 0a1.5 1.5 0 1 1 0-3 1.5 1.5 0 0 1 0 3zm3 4a1.5 1.5 0 1 1 0-3 1.5 1.5 0 0 1 0 3z"/></svg>
         </span>
         <div class="pfx-card-titles">
-          <h2 class="pfx-card-title">Tema</h2>
-          <p class="pfx-card-desc">Se guarda en tu cuenta y se aplica al instante.</p>
+          <h2 class="pfx-card-title">Tu tema</h2>
+          <p class="pfx-card-desc">Sólo afecta a tu sesión; no cambia lo que ven los visitantes.</p>
         </div>
       </div>
       <div class="pfx-card-body">
@@ -118,6 +118,89 @@
         </div>
       </div>
     </article>
+
+    <!-- ── Tema de los visitantes sin sesión (sólo propietario) ── -->
+    {% if is_owner %}
+    <article class="pfx-card">
+      <div class="pfx-card-head">
+        <span class="pfx-ico stx-ico-theme" aria-hidden="true">
+          <svg viewBox="0 0 24 24" fill="currentColor"><path d="M12 4.5C7 4.5 2.73 7.61 1 12c1.73 4.39 6 7.5 11 7.5s9.27-3.11 11-7.5c-1.73-4.39-6-7.5-11-7.5zm0 12.5a5 5 0 1 1 0-10 5 5 0 0 1 0 10zm0-8a3 3 0 1 0 0 6 3 3 0 0 0 0-6z"/></svg>
+        </span>
+        <div class="pfx-card-titles">
+          <h2 class="pfx-card-title">Tema de los enlaces públicos</h2>
+          <p class="pfx-card-desc">Lo ven quienes entran sin sesión: enlace de sólo lectura y notas compartidas. No cambia tu tema.</p>
+        </div>
+      </div>
+      <div class="pfx-card-body">
+        <div class="pf-theme-row" id="settings-public-theme-picker" role="radiogroup" aria-label="Tema de los enlaces públicos">
+          <button type="button" class="pf-theme-btn {% if public_theme == 'same' %}active{% endif %}" data-theme="same"
+                  role="radio" aria-checked="{% if public_theme == 'same' %}true{% else %}false{% endif %}">
+            <span class="pf-theme-swatch pf-theme-same">
+              <svg width="24" height="24" viewBox="0 0 24 24" fill="currentColor"><path d="M12 3v18c5 0 9-4 9-9s-4-9-9-9z"/></svg>
+            </span>
+            <span class="pf-theme-name">Igual que el mío</span>
+            <span class="pf-theme-check"><svg width="24" height="24" viewBox="0 0 24 24" fill="currentColor"><path d="M9 16.17L4.83 12l-1.42 1.41L9 19 21 7l-1.41-1.41z"/></svg></span>
+          </button>
+          <button type="button" class="pf-theme-btn {% if public_theme == 'dark' %}active{% endif %}" data-theme="dark"
+                  role="radio" aria-checked="{% if public_theme == 'dark' %}true{% else %}false{% endif %}">
+            <span class="pf-theme-swatch pf-theme-dark">
+              <svg width="24" height="24" viewBox="0 0 24 24" fill="currentColor"><path d="M12 3c-4.97 0-9 4.03-9 9s4.03 9 9 9 9-4.03 9-9c0-.46-.04-.92-.1-1.36-.98 1.37-2.58 2.26-4.4 2.26-2.98 0-5.4-2.42-5.4-5.4 0-1.81.89-3.42 2.26-4.4-.44-.06-.9-.1-1.36-.1z"/></svg>
+            </span>
+            <span class="pf-theme-name">Oscuro</span>
+            <span class="pf-theme-check"><svg width="24" height="24" viewBox="0 0 24 24" fill="currentColor"><path d="M9 16.17L4.83 12l-1.42 1.41L9 19 21 7l-1.41-1.41z"/></svg></span>
+          </button>
+          <button type="button" class="pf-theme-btn {% if public_theme == 'light' %}active{% endif %}" data-theme="light"
+                  role="radio" aria-checked="{% if public_theme == 'light' %}true{% else %}false{% endif %}">
+            <span class="pf-theme-swatch pf-theme-light">
+              <svg width="24" height="24" viewBox="0 0 24 24" fill="currentColor"><path d="M12 7c-2.76 0-5 2.24-5 5s2.24 5 5 5 5-2.24 5-5-5-5-5-5zM2 13h2c.55 0 1-.45 1-1s-.45-1-1-1H2c-.55 0-1 .45-1 1s.45 1 1 1zm18 0h2c.55 0 1-.45 1-1s-.45-1-1-1h-2c-.55 0-1 .45-1 1s.45 1 1 1zM11 2v2c0 .55.45 1 1 1s1-.45 1-1V2c0-.55-.45-1-1-1s-1 .45-1 1zm0 18v2c0 .55.45 1 1 1s1-.45 1-1v-2c0-.55-.45-1-1-1s-1 .45-1 1z"/></svg>
+            </span>
+            <span class="pf-theme-name">Claro</span>
+            <span class="pf-theme-check"><svg width="24" height="24" viewBox="0 0 24 24" fill="currentColor"><path d="M9 16.17L4.83 12l-1.42 1.41L9 19 21 7l-1.41-1.41z"/></svg></span>
+          </button>
+          <button type="button" class="pf-theme-btn {% if public_theme == 'dracula' %}active{% endif %}" data-theme="dracula"
+                  role="radio" aria-checked="{% if public_theme == 'dracula' %}true{% else %}false{% endif %}">
+            <span class="pf-theme-swatch pf-theme-dracula">
+              <svg width="24" height="24" viewBox="0 0 24 24" fill="currentColor"><path d="M12 2C9.24 2 7 4.24 7 7c0 1.5.66 2.84 1.7 3.76C7.07 11.55 6 13.15 6 15v6h12v-6c0-1.85-1.07-3.45-2.7-4.24C16.34 9.84 17 8.5 17 7c0-2.76-2.24-5-5-5z"/></svg>
+            </span>
+            <span class="pf-theme-name">Drácula</span>
+            <span class="pf-theme-check"><svg width="24" height="24" viewBox="0 0 24 24" fill="currentColor"><path d="M9 16.17L4.83 12l-1.42 1.41L9 19 21 7l-1.41-1.41z"/></svg></span>
+          </button>
+          <button type="button" class="pf-theme-btn {% if public_theme == 'pink' %}active{% endif %}" data-theme="pink"
+                  role="radio" aria-checked="{% if public_theme == 'pink' %}true{% else %}false{% endif %}">
+            <span class="pf-theme-swatch pf-theme-pink">
+              <svg width="24" height="24" viewBox="0 0 24 24" fill="currentColor"><path d="M12 21.35l-1.45-1.32C5.4 15.36 2 12.28 2 8.5 2 5.42 4.42 3 7.5 3c1.74 0 3.41.81 4.5 2.09C13.09 3.81 14.76 3 16.5 3 19.58 3 22 5.42 22 8.5c0 3.78-3.4 6.86-8.55 11.54L12 21.35z"/></svg>
+            </span>
+            <span class="pf-theme-name">Rosa</span>
+            <span class="pf-theme-check"><svg width="24" height="24" viewBox="0 0 24 24" fill="currentColor"><path d="M9 16.17L4.83 12l-1.42 1.41L9 19 21 7l-1.41-1.41z"/></svg></span>
+          </button>
+          <button type="button" class="pf-theme-btn {% if public_theme == 'gold' %}active{% endif %}" data-theme="gold"
+                  role="radio" aria-checked="{% if public_theme == 'gold' %}true{% else %}false{% endif %}">
+            <span class="pf-theme-swatch pf-theme-gold">
+              <svg width="24" height="24" viewBox="0 0 24 24" fill="currentColor"><path d="M12 2l2.9 6.26L22 9.27l-5 4.87L18.18 22 12 18.56 5.82 22 7 14.14l-5-4.87 7.1-1.01z"/></svg>
+            </span>
+            <span class="pf-theme-name">Dorado</span>
+            <span class="pf-theme-check"><svg width="24" height="24" viewBox="0 0 24 24" fill="currentColor"><path d="M9 16.17L4.83 12l-1.42 1.41L9 19 21 7l-1.41-1.41z"/></svg></span>
+          </button>
+          <button type="button" class="pf-theme-btn {% if public_theme == 'dark-cristal' %}active{% endif %}" data-theme="dark-cristal"
+                  role="radio" aria-checked="{% if public_theme == 'dark-cristal' %}true{% else %}false{% endif %}">
+            <span class="pf-theme-swatch pf-theme-dark-cristal">
+              <svg width="24" height="24" viewBox="0 0 24 24" fill="currentColor"><path d="M12 3l9 5-9 5-9-5 9-5zm0 12.2l7.1-3.95L21 12l-9 5-9-5 1.9-1.05L12 15.2z"/></svg>
+            </span>
+            <span class="pf-theme-name">Dark Cristal</span>
+            <span class="pf-theme-check"><svg width="24" height="24" viewBox="0 0 24 24" fill="currentColor"><path d="M9 16.17L4.83 12l-1.42 1.41L9 19 21 7l-1.41-1.41z"/></svg></span>
+          </button>
+          <button type="button" class="pf-theme-btn {% if public_theme == 'alto-contraste' %}active{% endif %}" data-theme="alto-contraste"
+                  role="radio" aria-checked="{% if public_theme == 'alto-contraste' %}true{% else %}false{% endif %}">
+            <span class="pf-theme-swatch pf-theme-alto-contraste">
+              <svg width="24" height="24" viewBox="0 0 24 24" fill="currentColor"><path d="M12 2C6.48 2 2 6.48 2 12s4.48 10 10 10 10-4.48 10-10S17.52 2 12 2zm0 18c-4.41 0-8-3.59-8-8s3.59-8 8-8v16z"/></svg>
+            </span>
+            <span class="pf-theme-name">Alto contraste</span>
+            <span class="pf-theme-check"><svg width="24" height="24" viewBox="0 0 24 24" fill="currentColor"><path d="M9 16.17L4.83 12l-1.42 1.41L9 19 21 7l-1.41-1.41z"/></svg></span>
+          </button>
+        </div>
+      </div>
+    </article>
+    {% endif %}
 
     <!-- ── Enlaces compartidos ── -->
     <article class="pfx-card">

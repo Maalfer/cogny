@@ -97,6 +97,30 @@
     });
   }
 
+  /* ═════════════ Tema de los visitantes sin sesión ═════════════ */
+
+  // selector, destino y si además cambia la apariencia de esta sesión.
+  const publicPicker = $('settings-public-theme-picker');
+  if (publicPicker) {
+    publicPicker.addEventListener('click', async e => {
+      const btn = e.target.closest('.pf-theme-btn');
+      if (!btn || btn.classList.contains('active')) return;
+      const theme = btn.dataset.theme;
+      publicPicker.querySelectorAll('.pf-theme-btn').forEach(b => {
+        b.classList.toggle('active', b === btn);
+        b.setAttribute('aria-checked', b === btn ? 'true' : 'false');
+      });
+      // OJO: aquí NO se toca `document.documentElement` ni la cookie: este
+      // tema es para quien entra con el enlace, no para quien está en Ajustes.
+      try {
+        const res = await api('/api/profile/set-public-theme', { theme });
+        toast(res && res.error ? res.error : 'Tema público aplicado', !(res && res.error));
+      } catch (_) {
+        toast('No se ha podido guardar el tema público', false);
+      }
+    });
+  }
+
   /* ══════════════════════ Enlaces compartidos ══════════════════════ */
   const sharedList = $('shared-links-list');
 
