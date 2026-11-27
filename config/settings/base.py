@@ -96,6 +96,19 @@ DATABASES = {
     }
 }
 
+# ── Caché ────────────────────────────────────────────────────────────────────
+# En fichero, no en memoria de proceso: hay varios workers de gunicorn y una
+# revocación de enlace o un cambio de config hechos en uno tienen que verse en
+# los demás. El contenido cacheado (árbol, resultados de búsqueda, bandera de
+# la bóveda pública) es público para quien ya pasó la puerta de acceso.
+CACHES = {
+    "default": {
+        "BACKEND": "django.core.cache.backends.filebased.FileBasedCache",
+        "LOCATION": os.environ.get("CACHE_DIR", str(BASE_DIR.parent / "data" / "cache")),
+        "OPTIONS": {"MAX_ENTRIES": 500},
+    }
+}
+
 # ── Auth ─────────────────────────────────────────────────────────────────────
 AUTH_USER_MODEL = "accounts.User"
 LOGIN_URL = "/"

@@ -31,14 +31,31 @@
 
   /* ════════════ Índice de ficheros ════════════ */
 
+  function register(it) {
+    BY_PATH.set(it.path.toLowerCase(), it);
+    const base = it.path.split('/').pop().toLowerCase();
+    if (!BY_BASE.has(base)) BY_BASE.set(base, it);
+    const noExt = base.replace(/\.[^.]+$/, '');
+    if (!BY_BASE.has(noExt)) BY_BASE.set(noExt, it);
+  }
+
   function indexTree(items) {
     items.forEach(it => {
       if (it.type === 'folder') { indexTree(it.children || []); return; }
-      BY_PATH.set(it.path.toLowerCase(), it);
-      const base = it.path.split('/').pop().toLowerCase();
-      if (!BY_BASE.has(base)) BY_BASE.set(base, it);
-      const noExt = base.replace(/\.[^.]+$/, '');
-      if (!BY_BASE.has(noExt)) BY_BASE.set(noExt, it);
+      // Los adjuntos ya no viajan dentro del árbol: el servidor manda sólo
+      // sus rutas en `files` (antes eran 2 MB de objetos por cada alumno).
+      if (it.type === 'file') return;
+      register(it);
+    });
+  }
+
+  function indexFiles(paths) {
+    (paths || []).forEach(path => {
+      const name = path.split('/').pop();
+      register({
+        type: 'file', path, name,
+        ext: (name.split('.').pop() || '').toLowerCase(),
+      });
     });
   }
 
@@ -535,6 +552,7 @@
     try {
       const res = await fetch(API + '/tree').then(r => r.json());
       TREE = res.tree || [];
+      indexFiles(res.files);
     } catch (_) {
       $('kn-tree').innerHTML = '<p class="kn-empty">No se ha podido cargar el índice.</p>';
       return;

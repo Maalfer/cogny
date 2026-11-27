@@ -19,11 +19,14 @@ import functools
 
 from django.conf import settings
 from django.core import signing
+from django.core.cache import cache
+from django.db.models import F
 from django.http import Http404, JsonResponse
 from django.shortcuts import render
 from django.utils import timezone
 from django.utils.http import urlencode
 
+from .cachekeys import config_key, master_tokens_key
 from .models import MasterLink, PublicVault
 
 COOKIE_NAME = "cogny_conocimiento"
@@ -34,6 +37,29 @@ SIGNING_SALT = "cogny.knowledge.grant"
 # había entrado con él (ver `read_grant`).
 GRANT_MASTER = "m"
 
+# La configuración cambia muy poco (la toca el dueño desde Ajustes) y los
+# enlaces maestros todavía menos. Sin esto, CADA petición pública —incluidas
+# las del lector mientras alguien lee una nota— hacía uno o dos SELECT a
+# SQLite. Con cache compartida entre workers son cero en el camino normal.
+CACHE_TTL = 60
+
+
+def _config() -> PublicVault:
+    cfg = cache.get(config_key())
+    if cfg is None:
+        cfg = PublicVault.get()
+        cache.set(config_key(), cfg, CACHE_TTL)
+    return cfg
+
+
+def _active_tokens() -> set:
+    tokens = cache.get(master_tokens_key())
+    if tokens is None:
+        tokens = {str(t) for t in MasterLink.objects.filter(revoked=False)
+                  .values_list("token", flat=True)}
+        cache.set(master_tokens_key(), tokens, CACHE_TTL)
+    return tokens
+
 
 # ── Permiso firmado (cookie) ─────────────────────────────────────────────────
 
@@ -42,7 +68,7 @@ def read_grant(request) -> dict:
     raw = request.COOKIES.get(COOKIE_NAME)
     if not raw:
         return {}
-    cfg = PublicVault.get()
+    cfg = _config()
     try:
         data = signing.loads(raw, salt=SIGNING_SALT,
                              max_age=max(1, cfg.grant_days) * 86400)
@@ -53,8 +79,14 @@ def read_grant(request) -> dict:
     if data.get("k") == GRANT_MASTER:
         # Revocar un enlace maestro tiene que echar también a quien ya entró
         # con él; si no, revocarlo no serviría de nada hasta que caduque.
-        if not MasterLink.objects.filter(token=data.get("m"), revoked=False).exists():
-            return {}
+        token = str(data.get("m") or "")
+        tokens = _active_tokens()
+        if token not in tokens:
+            # La caché puede ir un paso por detrás de una revocación hecha en
+            # otro proceso: si la BD dice que no, se echa al visitante igual.
+            if not MasterLink.objects.filter(token=token, revoked=False).exists():
+                return {}
+            cache.set(master_tokens_key(), tokens | {token}, CACHE_TTL)
     return data
 
 
@@ -89,7 +121,7 @@ class Denied(Exception):
 
 def check(request):
     """`(cfg, grant)` o levanta `Http404` / `Denied`."""
-    cfg = PublicVault.get()
+    cfg = _config()
     if not cfg.enabled:
         # 404 y no 403: si está apagada, la bóveda pública no existe. Un 403
         # confirmaría que la URL es la buena y que sólo falta el permiso.
@@ -131,14 +163,16 @@ def public_api(view):
 
 def enter_with_master(request, token):
     """Canjea un enlace maestro. Devuelve `(cfg, link)` o levanta `Http404`."""
-    cfg = PublicVault.get()
+    cfg = _config()
     if not cfg.enabled:
         raise Http404
     link = MasterLink.objects.filter(token=token, revoked=False).first()
     if not link:
         raise Http404
+    # `F()` evita perder visitas cuando varios alumnos canjean el mismo enlace
+    # a la vez: cada UPDATE suma sobre el valor que haya en la BD en ese momento.
     MasterLink.objects.filter(pk=link.pk).update(
-        last_used_at=timezone.now(), visits=link.visits + 1)
+        last_used_at=timezone.now(), visits=F("visits") + 1)
     return cfg, link
 
 

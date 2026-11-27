@@ -7,6 +7,7 @@ import shutil
 import tempfile
 from pathlib import Path
 
+from django.core.cache import cache
 from django.test import TestCase, override_settings
 
 from apps.accounts.models import User
@@ -25,6 +26,10 @@ class VaultTestCase(TestCase):
 
     def setUp(self):
         super().setUp()
+        # La caché de la bóveda pública vive en disco y es compartida por los
+        # workers (y por las ejecuciones de tests). Sin limpiarla aquí, un test
+        # podría ver la configuración o el árbol que dejó la BD real.
+        cache.clear()
         self.tmp_root = Path(tempfile.mkdtemp(prefix="cogny-test-"))
         self.addCleanup(shutil.rmtree, self.tmp_root, True)
         self.vault_dir = self.tmp_root / "vault"

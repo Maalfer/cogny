@@ -5,7 +5,10 @@ lee `apps.notes.vault`—; esta app sólo guarda QUIÉN puede leerla desde fuera
 """
 import uuid
 
+from django.core.cache import cache
 from django.db import models
+
+from .cachekeys import config_key, master_tokens_key
 
 
 class PublicVault(models.Model):
@@ -43,6 +46,9 @@ class PublicVault(models.Model):
         # Blindaje: nadie crea una segunda configuración por accidente.
         self.pk = self.SINGLETON_PK
         super().save(*args, **kwargs)
+        # Cada petición pública consulta esta fila. Con cachearlo nos ahorramos
+        # un SELECT por visita; hay que tirarlo en cuanto cambie la política.
+        cache.delete(config_key())
 
 
 class MasterLink(models.Model):
@@ -70,3 +76,10 @@ class MasterLink(models.Model):
 
     def path(self) -> str:
         return f"/conocimiento/m/{self.token}/"
+
+    def save(self, *args, **kwargs):
+        super().save(*args, **kwargs)
+        # `read_grant()` pregunta en cada petición si el enlace de la cookie
+        # sigue vivo. Invalidamos al crear y al revocar, que son los dos
+        # momentos en los que cambia la respuesta.
+        cache.delete(master_tokens_key())

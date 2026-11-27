@@ -12,10 +12,15 @@ Dos capas bien separadas:
 El contenido sale de `apps.notes.vault`, el mismo módulo que usa la web con
 sesión: una sola implementación de las reglas del sistema de ficheros.
 """
+import json
 import mimetypes
+import threading
+import time
+from urllib.parse import quote
 
 from django.contrib.auth.decorators import login_required
-from django.http import FileResponse, Http404, JsonResponse
+from django.core.cache import cache
+from django.http import Http404, HttpResponse, JsonResponse
 from django.shortcuts import redirect, render
 from django.views.decorators.http import require_GET, require_POST
 
@@ -25,12 +30,26 @@ from apps.notes import vault
 from apps.notes.vault import VaultError
 
 from . import access
+from .cachekeys import search_key, tree_key
 from .models import MasterLink, PublicVault
 
-# Cuántos resultados devuelve el buscador público. Más bajo que el de la web
-# con sesión: aquí cada búsqueda recorre la bóveda entera y la pide gente que
-# no controlamos.
+# Cuántos resultados devuelve el buscador público.
 SEARCH_LIMIT = 30
+
+# La bóveda pública la abre gente que no controlamos y suele llegar en oleadas
+# (un grupo de alumnos entrando a la vez). Nada de lo que se sirve aquí cambia
+# a cada petición: el árbol tarda ~1 s en construirse y pesa megabytes, y una
+# búsqueda releía las 1400 notas. Todo eso va en caché compartida por los
+# workers de gunicorn; la puerta de acceso se ejecuta ANTES, así que nadie sin
+# permiso puede aprovecharse de lo cacheado.
+TREE_TTL = 60
+SEARCH_TTL = 30
+INDEX_TTL = 60
+
+# Índice en memoria por worker: texto en minúsculas de las notas públicas.
+# 5 MB de markdown valen menos que releer 1400 ficheros en cada búsqueda.
+_note_index = {"root": None, "at": 0.0, "notes": []}
+_index_lock = threading.Lock()
 
 # Extensiones que se pueden enseñar EMBEBIDAS sin riesgo. Todo lo demás se
 # sirve como descarga: un `.html` o un `.svg` servido en línea corre JavaScript
@@ -63,30 +82,89 @@ def master_entry(request, token):
     return response
 
 
-def _strip_private(items: list) -> list:
-    """Quita del árbol lo marcado como privado antes de mandarlo al lector
-    público. Recursivo: una nota privada dentro de una subcarpeta también debe
-    desaparecer, no sólo las de primer nivel.
+def _private_stamp(root) -> int:
+    """Huella del fichero de privacidad, para que un cambio de permisos se
+    note en la caché en la misma petición (no 60 s después)."""
+    try:
+        return (root / vault.PRIVATE_FILE).stat().st_mtime_ns
+    except OSError:
+        return 0
 
-    Una CARPETA privada se corta entera aquí mismo (no se baja a sus hijos):
-    lo que cuelga de ella ya no viaja al cliente, así que da igual que sus
-    notas no lleven marca propia.
+
+def _public_index(root) -> dict:
+    """Árbol que consume el lector: notas+carpetas, y los adjuntos como una
+    lista plana de rutas.
+
+    Antes se mandaban los ~11.800 adjuntos como objetos completos dentro del
+    árbol (2,1 MB por carga) aunque la interfaz los oculta en el índice: sólo
+    los necesita para resolver `![[imagen.png]]`. Como rutas planas pesan una
+    fracción y el cliente las indexa igual.
     """
-    out = []
-    for it in items:
-        if it.get("private"):
-            continue
-        if it["type"] == "folder":
-            it = {**it, "children": _strip_private(it.get("children") or [])}
-        out.append(it)
-    return out
+    private = vault.read_private(root)
+    files = []
+
+    def clean(items):
+        out = []
+        for it in items:
+            if it.get("private"):
+                continue                       # carpeta privada: se corta entera
+            kind = it["type"]
+            if kind == "file":
+                files.append(it["path"])
+            elif kind == "folder":
+                out.append({"type": "folder", "name": it["name"], "path": it["path"],
+                            "children": clean(it.get("children") or [])})
+            elif kind == "note":
+                out.append({"type": "note", "name": it["name"], "path": it["path"],
+                            "updated": it.get("updated")})
+        return out
+
+    return {"tree": clean(vault.build_tree(root, root, private)),
+            "files": sorted(files)}
+
+
+def _get_note_index(root):
+    """Texto de las notas públicas, en memoria y con validez corta.
+
+    Se construye una vez por worker cada INDEX_TTL segundos. La privacidad se
+    comprueba aparte en cada búsqueda: si el dueño esconde una nota, deja de
+    encontrarse aunque el índice todavía no se haya reconstruido.
+    """
+    tag = str(root)
+    now = time.monotonic()
+    with _index_lock:
+        if _note_index["root"] == tag and now - _note_index["at"] < INDEX_TTL:
+            return _note_index["notes"]
+        private = vault.read_private(root)
+        notes = []
+        for f in vault.iter_notes(root):
+            rel = vault.rel_of(root, f)
+            if vault.marked_private(private, rel):
+                continue
+            try:
+                text = f.read_text(encoding="utf-8")
+            except (OSError, UnicodeDecodeError):
+                continue
+            notes.append((rel, f.stem, text, text.lower()))
+        _note_index.update(root=tag, at=now, notes=notes)
+        return notes
 
 
 @access.public_api
 @require_GET
 def api_tree(request):
     root = vault.root()
-    return JsonResponse({"tree": _strip_private(vault.build_tree(root, root))})
+    key = tree_key(_private_stamp(root))
+    payload = cache.get(key)
+    if payload is None:
+        payload = json.dumps(_public_index(root), ensure_ascii=False,
+                             separators=(",", ":")).encode("utf-8")
+        cache.set(key, payload, TREE_TTL)
+    # Ya serializado: ni se recorre el disco ni se vuelve a convertir a JSON en
+    # cada alumno que abre el lector.
+    resp = HttpResponse(payload, content_type="application/json; charset=utf-8")
+    resp["Cache-Control"] = "private, max-age=60"
+    return resp
 
 
 @access.public_api
@@ -104,28 +182,56 @@ def api_note(request):
         # 404 y no 403: igual que la bóveda pública desactivada (ver
         # `access.check`), no hay que confirmar que la ruta existe.
         return _err("Nota no encontrada", 404)
-    return JsonResponse({
-        "path": rel,
-        "name": target.stem,
-        "content": target.read_text(encoding="utf-8"),
-        "updated": int(target.stat().st_mtime),
-    })
+    st = target.stat()
+    etag = f'"{st.st_mtime_ns}-{st.st_size}"'
+    if request.META.get("HTTP_IF_NONE_MATCH") == etag:
+        resp = HttpResponse(status=304)
+    else:
+        resp = JsonResponse({
+            "path": rel,
+            "name": target.stem,
+            "content": target.read_text(encoding="utf-8"),
+            "updated": int(st.st_mtime),
+        })
+        resp["ETag"] = etag
+    # `private`: el contenido es público para quien tiene la cookie, pero un
+    # proxy compartido NO debe guardar respuestas decididas por esa cookie.
+    resp["Cache-Control"] = "private, max-age=60"
+    return resp
 
 
 @access.public_api
 @require_GET
 def api_search(request):
     root = vault.root()
-    terms = [t.lower() for t in (request.GET.get("q") or "").split() if t]
+    query = (request.GET.get("q") or "").strip()
+    terms = [t.lower() for t in query.split() if t]
     if not terms:
         return JsonResponse({"results": []})
-    private_paths = vault.read_private(root)
-    return JsonResponse({"results": [
-        {"path": vault.rel_of(root, f), "name": f.stem, "snippet": snippet}
-        for f, snippet in vault.search_notes(root, terms, limit=SEARCH_LIMIT,
-                                             snippet_before=40, snippet_after=80,
-                                             exclude=private_paths)
-    ]})
+    # La huella de privacidad va en la clave: si una nota se esconde, su
+    # resultado cacheado deja de servirse al instante.
+    stamp = _private_stamp(root)
+    key = search_key(query.lower(), stamp)
+    results = cache.get(key)
+    if results is None:
+        private = vault.read_private(root)
+        results = []
+        for rel, name, text, low in _get_note_index(root):
+            if vault.marked_private(private, rel):
+                continue
+            if not all(t in low for t in terms):
+                continue
+            idx = low.find(terms[0])
+            results.append({
+                "path": rel, "name": name,
+                "snippet": text[max(0, idx - 40):idx + 80].replace("\n", " "),
+            })
+            if len(results) >= SEARCH_LIMIT:
+                break
+        cache.set(key, results, SEARCH_TTL)
+    resp = JsonResponse({"results": results})
+    resp["Cache-Control"] = "private, max-age=30"
+    return resp
 
 
 @access.public_view
@@ -158,13 +264,21 @@ def api_asset(request):
         raise Http404
 
     content_type = mimetypes.guess_type(target.name)[0] or "application/octet-stream"
-    response = FileResponse(open(target, "rb"), content_type=content_type)
+    # Antes esto abría el fichero y lo enviaba con FileResponse: un PDF de 200 MB
+    # secuestraba uno de los pocos hilos de gunicorn durante toda la descarga.
+    # La autorización ya la ha hecho `public_view`; nginx sirve el fichero por
+    # una ruta `internal` que no se puede pedir desde fuera, y el hilo queda
+    # libre para seguir atendiendo a los demás alumnos.
+    rel = vault.rel_of(root, target)
+    response = HttpResponse(content_type=content_type)
+    response["X-Accel-Redirect"] = "/internal/knowledge/" + quote(rel, safe="/")
     if ext not in INLINE_EXTS:
         response["Content-Disposition"] = f'attachment; filename="{target.name}"'
     # Aunque sólo sirvamos tipos de la lista en línea, el cinturón y los
     # tirantes: nada de adivinar el tipo y nada de ejecutar nada.
     response["X-Content-Type-Options"] = "nosniff"
     response["Content-Security-Policy"] = "default-src 'none'; sandbox"
+    response["Cache-Control"] = "private, max-age=300"
     return response
 
 

@@ -8,11 +8,15 @@ Lo que se comprueba aquí, por orden de importancia:
 3. Que el permiso firmado sobrevive a la navegación una vez canjeado el
    enlace (no hay que repetirlo en cada página).
 """
+from unittest import mock
+
 from django.db import IntegrityError, transaction
 
 from apps.accounts.models import User
+from apps.knowledge import views
 from apps.knowledge.access import COOKIE_NAME
 from apps.knowledge.models import MasterLink, PublicVault
+from apps.notes import vault
 
 from .base import VaultTestCase
 
@@ -111,6 +115,11 @@ class MasterLinkTests(VaultTestCase):
         # Un SVG servido en línea ejecuta JavaScript en nuestro propio origen.
         self.assertIn("attachment", resp["Content-Disposition"])
         self.assertEqual(resp["X-Content-Type-Options"], "nosniff")
+        # El fichero lo sirve nginx por una ruta `internal`, no gunicorn: así
+        # una descarga grande no ocupa uno de los pocos hilos de la app.
+        self.assertEqual(resp["X-Accel-Redirect"],
+                         "/internal/knowledge/Adjuntos/diagrama.svg")
+        self.assertEqual(resp.content, b"")
 
     def test_las_notas_no_se_bajan_por_la_ruta_de_adjuntos(self):
         self.client.get(f"/conocimiento/m/{self.link.token}/")
@@ -200,3 +209,72 @@ class AdminEndpointTests(VaultTestCase):
         with self.assertRaises(IntegrityError), transaction.atomic():
             PublicVault.objects.create(enabled=True)
         self.assertEqual(PublicVault.objects.count(), 1)
+
+
+class PublicVaultLoadTests(VaultTestCase):
+    """Lo que evita que un grupo de alumnos entrando a la vez tumbe la web.
+
+    El coste de `/tree` y de `/search` está en recorrer el disco, no en
+    devolver bytes: aquí se comprueba que ese trabajo se hace UNA vez y que
+    los descargables no pasan por gunicorn.
+    """
+
+    def setUp(self):
+        super().setUp()
+        cfg = PublicVault.get()
+        cfg.enabled = True
+        cfg.save()
+        self.write_note("Linux/Permisos.md", "# Permisos\nchmod y chown")
+        (self.vault_dir / "Adjuntos").mkdir()
+        (self.vault_dir / "Adjuntos" / "diagrama.svg").write_text("<svg/>", encoding="utf-8")
+        self.link = MasterLink.objects.create(name="Ponentes")
+        self.client.get(f"/conocimiento/m/{self.link.token}/")
+
+    def test_el_arbol_no_arrastra_adjuntos_y_se_construye_una_sola_vez(self):
+        with mock.patch("apps.knowledge.views._public_index",
+                        wraps=views._public_index) as build:
+            payload = self.client.get(API + "/tree").json()
+            self.client.get(API + "/tree")
+            self.assertEqual(build.call_count, 1)
+
+        self.assertEqual(payload["files"], ["Adjuntos/diagrama.svg"])
+        kinds = set()
+
+        def walk(items):
+            for it in items:
+                kinds.add(it["type"])
+                walk(it.get("children") or [])
+
+        walk(payload["tree"])
+        self.assertNotIn("file", kinds)
+        self.assertEqual(self.client.get(API + "/tree")["Cache-Control"],
+                         "private, max-age=60")
+
+    def test_las_notas_mandan_etag_y_304(self):
+        first = self.client.get(API + "/note?path=Linux/Permisos.md")
+        self.assertEqual(first.status_code, 200)
+        self.assertTrue(first["ETag"])
+        self.assertEqual(first["Cache-Control"], "private, max-age=60")
+        again = self.client.get(API + "/note?path=Linux/Permisos.md",
+                                HTTP_IF_NONE_MATCH=first["ETag"])
+        self.assertEqual(again.status_code, 304)
+        self.assertEqual(again.content, b"")
+
+    def test_la_busqueda_no_relee_las_notas_en_cada_peticion(self):
+        with mock.patch("apps.knowledge.views.vault.iter_notes",
+                        wraps=vault.iter_notes) as read:
+            first = self.client.get(API + "/search?q=chown").json()
+            calls = read.call_count
+            second = self.client.get(API + "/search?q=chown").json()
+            self.assertEqual(read.call_count, calls)
+        self.assertGreaterEqual(calls, 1)
+        self.assertEqual(first, second)
+        self.assertEqual(first["results"][0]["path"], "Linux/Permisos.md")
+
+    def test_ocultar_una_nota_la_saca_de_la_busqueda_al_instante(self):
+        hits = self.client.get(API + "/search?q=chown").json()["results"]
+        self.assertEqual([h["path"] for h in hits], ["Linux/Permisos.md"])
+        vault.set_private(self.vault_dir, "Linux/Permisos.md", True)
+        self.assertEqual(self.client.get(API + "/search?q=chown").json()["results"], [])
+        self.assertEqual(self.client.get(
+            API + "/note?path=Linux/Permisos.md").status_code, 404)
