@@ -250,6 +250,32 @@ class PublicVaultLoadTests(VaultTestCase):
         self.assertEqual(self.client.get(API + "/tree")["Cache-Control"],
                          "private, max-age=60")
 
+    def test_un_grupo_no_reconstruye_el_arbol_en_paralelo(self):
+        """En frío, ocho hilos pidiendo el árbol deben hacer UN solo work."""
+        from concurrent.futures import ThreadPoolExecutor
+        import time
+
+        real = views._public_index
+        builds = []
+
+        def slow(root):
+            builds.append(1)
+            time.sleep(0.15)
+            return real(root)
+
+        with mock.patch("apps.knowledge.views._public_index", slow):
+            with ThreadPoolExecutor(max_workers=8) as pool:
+                list(pool.map(
+                    lambda _: views._cached_tree(self.vault_dir, 987654), range(8)))
+        self.assertEqual(len(builds), 1)
+
+    def test_el_arbol_manda_etag_y_304(self):
+        first = self.client.get(API + "/tree")
+        self.assertTrue(first["ETag"])
+        again = self.client.get(API + "/tree", HTTP_IF_NONE_MATCH=first["ETag"])
+        self.assertEqual(again.status_code, 304)
+        self.assertEqual(again.content, b"")
+
     def test_las_notas_mandan_etag_y_304(self):
         first = self.client.get(API + "/note?path=Linux/Permisos.md")
         self.assertEqual(first.status_code, 200)

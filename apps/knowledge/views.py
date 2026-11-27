@@ -50,6 +50,7 @@ INDEX_TTL = 60
 # 5 MB de markdown valen menos que releer 1400 ficheros en cada búsqueda.
 _note_index = {"root": None, "at": 0.0, "notes": []}
 _index_lock = threading.Lock()
+_tree_lock = threading.Lock()
 
 # Extensiones que se pueden enseñar EMBEBIDAS sin riesgo. Todo lo demás se
 # sirve como descarga: un `.html` o un `.svg` servido en línea corre JavaScript
@@ -150,20 +151,42 @@ def _get_note_index(root):
         return notes
 
 
+def _cached_tree(root, stamp: int) -> bytes:
+    """Árbol serializado, construido como máximo una vez por worker.
+
+    Sin el cerrojo, en un arranque en frío los cuatro hilos del worker veían
+    la caché vacía y los cuatro recorrían la bóveda: 30 alumnos llegando a la
+    vez tardaban 6 s en vez de 1 s. El segundo `get` dentro del cerrojo es el
+    que evita que los hilos que esperaban repitan el trabajo.
+    """
+    key = tree_key(stamp)
+    payload = cache.get(key)
+    if payload is None:
+        with _tree_lock:
+            payload = cache.get(key)
+            if payload is None:
+                payload = json.dumps(_public_index(root), ensure_ascii=False,
+                                     separators=(",", ":")).encode("utf-8")
+                cache.set(key, payload, TREE_TTL)
+    return payload
+
+
 @access.public_api
 @require_GET
 def api_tree(request):
     root = vault.root()
-    key = tree_key(_private_stamp(root))
-    payload = cache.get(key)
-    if payload is None:
-        payload = json.dumps(_public_index(root), ensure_ascii=False,
-                             separators=(",", ":")).encode("utf-8")
-        cache.set(key, payload, TREE_TTL)
+    stamp = _private_stamp(root)
+    etag = f'"{stamp}"'
+    if request.META.get("HTTP_IF_NONE_MATCH") == etag:
+        resp = HttpResponse(status=304)
+    else:
+        resp = HttpResponse(_cached_tree(root, stamp),
+                            content_type="application/json; charset=utf-8")
     # Ya serializado: ni se recorre el disco ni se vuelve a convertir a JSON en
-    # cada alumno que abre el lector.
-    resp = HttpResponse(payload, content_type="application/json; charset=utf-8")
+    # cada alumno que abre el lector. El ETag evita reenviar los ~775 KB cuando
+    # el árbol no ha cambiado (la huella de privacidad cambia si lo hace).
     resp["Cache-Control"] = "private, max-age=60"
+    resp["ETag"] = etag
     return resp
 
 

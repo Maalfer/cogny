@@ -7,6 +7,8 @@ sí (que daría un ciclo: models → access → models).
 La ruta de la bóveda entra en la clave: los tests levantan una bóveda temporal
 por caso y no hay que dejar que el árbol cacheado de otro test se filtre.
 """
+import hashlib
+
 from django.conf import settings
 
 
@@ -27,4 +29,7 @@ def tree_key(stamp: int = 0) -> str:
 
 
 def search_key(query: str, stamp: int = 0) -> str:
-    return f"kn:search:v2:{vault_tag()}:{stamp}:{query[:200]}"
+    # Hash completo en vez de los 200 primeros caracteres: dos búsquedas
+    # largas que compartan prefijo no deben devolver los mismos resultados.
+    digest = hashlib.sha1(query.encode("utf-8")).hexdigest()[:16]
+    return f"kn:search:v3:{vault_tag()}:{stamp}:{digest}"
