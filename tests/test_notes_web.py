@@ -86,6 +86,12 @@ class NotesCrudTests(VaultTestCase):
         results = self.client.get("/api/notes/search?q=aguja").json()["results"]
         self.assertEqual([r["name"] for r in results], ["uno"])
 
+    def test_la_barra_de_la_nota_lleva_la_lupa_de_busqueda_interna(self):
+        resp = self.client.get("/")
+        self.assertContains(resp, 'id="btn-note-find"', status_code=200)
+        self.assertContains(resp, 'id="note-find-panel"', status_code=200)
+        self.assertContains(resp, 'id="note-find-input"', status_code=200)
+
     def test_estadisticas(self):
         self.write_note("uno.md", "12345")
         data = self.client.get("/api/notes/storage").json()

@@ -126,6 +126,44 @@
 :root:is([data-theme="light"]) .format-bar button{background:rgba(0,0,0,.05);color:#1f2533}
 :root:is([data-theme="light"]) .format-bar button:hover{background:var(--vault-accent);color:#fff}
 :root:is([data-theme="light"]) .fmt-label{color:#64748b}
+/* Lupa de la nota: panel anclado al toolbar (arriba a la derecha), justo
+   debajo de los botones. No ocupa espacio en el flex, así que el editor no
+   cambia de altura al abrirlo. Se cierra la barra de formato al abrir esta
+   (y viceversa) para que no se solapen. */
+.note-find{position:absolute;top:calc(100% + 6px);right:.75rem;z-index:32;display:flex;align-items:center;gap:.3rem;
+  width:min(420px,calc(100% - 1.5rem));padding:.35rem .4rem;background:var(--vault-side);
+  border:1px solid var(--vault-line);border-radius:10px;box-shadow:0 8px 28px rgba(0,0,0,.42)}
+.note-find[hidden]{display:none}
+.note-find-lens{width:16px;height:16px;flex-shrink:0;color:var(--vault-accent);opacity:.9}
+.note-find input{flex:1;min-width:0;width:190px;border:0;outline:0;background:rgba(255,255,255,.06);
+  color:#fff;font:inherit;font-size:.85rem;padding:.38rem .5rem;border-radius:7px}
+.note-find input::placeholder{color:rgba(255,255,255,.42)}
+.note-find input:focus{box-shadow:0 0 0 2px color-mix(in srgb,var(--vault-accent) 55%,transparent)}
+.note-find-count{font-size:.72rem;color:rgba(255,255,255,.55);font-variant-numeric:tabular-nums;
+  white-space:nowrap;min-width:4.5ch;text-align:center}
+.note-find-btn{flex-shrink:0;width:26px;height:26px;display:inline-flex;align-items:center;justify-content:center;
+  background:rgba(255,255,255,.06);border:none;border-radius:6px;color:rgba(255,255,255,.75);cursor:pointer}
+.note-find-btn:hover{background:rgba(255,255,255,.14);color:#fff}
+.note-find-btn:focus-visible{outline:2px solid var(--vault-accent);outline-offset:1px}
+.note-find-btn:disabled{opacity:.32;cursor:default}
+.note-find-btn svg{width:15px;height:15px}
+.note-find-case{width:28px;font:700 .74rem/1 inherit;letter-spacing:.02em}
+.note-find-case[aria-pressed="true"]{background:var(--vault-accent);color:#fff}
+/* Coincidencias: en lectura son <mark> del DOM; en edición, decoraciones de
+   CodeMirror. La activa se distingue también con borde para que se vea aunque
+   el tema de la bóveda ya pinte <mark> de amarillo. */
+.markdown-body mark.note-find-hit,.cm-content .note-find-hit{
+  background:rgba(245,200,66,.32);color:inherit;padding:0 .06em;border-radius:3px;
+  box-shadow:0 0 0 1px rgba(245,200,66,.2)}
+.markdown-body mark.note-find-hit.is-active,.cm-content .note-find-hit.is-active{
+  background:#f59e0b;color:#1a1a1a;box-shadow:0 0 0 2px rgba(245,158,11,.5);font-weight:600}
+:root:is([data-theme="light"]) .note-find{background:#fff;border-color:#e2e8f0;box-shadow:0 8px 28px rgba(0,0,0,.14)}
+:root:is([data-theme="light"]) .note-find input{background:rgba(0,0,0,.04);color:#1a1f2e}
+:root:is([data-theme="light"]) .note-find input::placeholder{color:#9aa2b4}
+:root:is([data-theme="light"]) .note-find-count{color:#64748b}
+:root:is([data-theme="light"]) .note-find-btn{background:rgba(0,0,0,.05);color:#4d5566}
+:root:is([data-theme="light"]) .note-find-btn:hover{background:rgba(0,0,0,.1);color:#111}
+:root:is([data-theme="light"]) .note-find-case[aria-pressed="true"]{background:var(--vault-accent);color:#fff}
 .vault-title{flex:1;min-width:0;font-size:.92rem;font-weight:600;color:#fff;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;display:flex;align-items:center;gap:.15rem;padding:.32rem .75rem;margin-right:.25rem;background:rgba(255,255,255,.035);border:1px solid var(--vault-line);border-radius:9px;box-shadow:inset 0 1px 0 rgba(255,255,255,.04);transition:border-color .15s ease,background-color .15s ease}
 .vault-title .crumb{color:rgba(255,255,255,.35);font-weight:500;flex-shrink:0}.vault-title .crumb-link{cursor:pointer;text-decoration:underline;text-underline-offset:2px;text-decoration-color:rgba(255,255,255,.25);transition:color .12s,text-decoration-color .12s}.vault-title .crumb-link:hover{color:rgba(255,255,255,.9);text-decoration-color:rgba(255,255,255,.7)}
 .vault-title .crumb-note{cursor:pointer;text-decoration:underline;text-underline-offset:2px;text-decoration-color:rgba(255,255,255,.25);transition:color .12s,text-decoration-color .12s,transform .18s ease;transform-origin:left center;display:inline-block}.vault-title .crumb-note:hover{color:var(--vault-accent);text-decoration-color:var(--vault-accent);transform:scale(1.04)}

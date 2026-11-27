@@ -122,6 +122,11 @@
         <svg viewBox="0 0 24 24" fill="currentColor"><path d="M5 4v3h5.5v12h3V7H19V4z"/></svg>
         <svg class="caret" viewBox="0 0 24 24" fill="currentColor"><path d="M7 10l5 5 5-5z"/></svg>
       </button>
+      {# Lupa de búsqueda DENTRO de la nota abierta (no confundir con la búsqueda
+         de la bóveda del sidebar). El panel vive anclado a esta barra. #}
+      <button class="vault-tool-btn" id="btn-note-find" title="Buscar en esta nota (Ctrl+F)" aria-label="Buscar en esta nota" aria-pressed="false" aria-controls="note-find-panel" aria-expanded="false">
+        <svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M15.5 14h-.79l-.28-.27a6.5 6.5 0 1 0-.7.7l.27.28v.79l5 4.99L20.49 19l-4.99-5zm-6 0A4.5 4.5 0 1 1 14 9.5 4.5 4.5 0 0 1 9.5 14z"/></svg>
+      </button>
       <div class="format-bar" id="format-bar">
         <div class="fmt-group">
           <span class="fmt-label">Encabezados</span>
@@ -190,6 +195,24 @@
       <button class="vault-tool-btn" id="btn-nav-fwd" title="Nota siguiente" aria-label="Ir a la nota siguiente" disabled>
         <svg viewBox="0 0 24 24" fill="currentColor"><path d="M10 6 8.59 7.41 13.17 12l-4.58 4.59L10 18l6-6z"/></svg>
       </button>
+      {# Panel de la lupa: busco en el texto de la nota abierta, no en el índice
+         de la bóveda. Se coloca aquí (dentro del toolbar, que ya es relativo)
+         para que quede justo debajo de los botones, arriba a la derecha. #}
+      <div class="note-find" id="note-find-panel" role="search" aria-label="Buscar en esta nota" hidden>
+        <svg class="note-find-lens" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M15.5 14h-.79l-.28-.27a6.5 6.5 0 1 0-.7.7l.27.28v.79l5 4.99L20.49 19l-4.99-5zm-6 0A4.5 4.5 0 1 1 14 9.5 4.5 4.5 0 0 1 9.5 14z"/></svg>
+        <input type="search" id="note-find-input" placeholder="Buscar en esta nota…" autocomplete="off" spellcheck="false" aria-label="Texto a buscar en esta nota" aria-controls="note-find-count">
+        <button type="button" class="note-find-btn note-find-case" id="note-find-case" title="Distinguir mayúsculas y minúsculas" aria-label="Distinguir mayúsculas y minúsculas" aria-pressed="false">Aa</button>
+        <span class="note-find-count" id="note-find-count" role="status" aria-live="polite">0/0</span>
+        <button type="button" class="note-find-btn" id="note-find-prev" title="Coincidencia anterior (Shift+Enter)" aria-label="Coincidencia anterior">
+          <svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M7.41 15.41 12 10.83l4.59 4.58L18 14l-6-6-6 6z"/></svg>
+        </button>
+        <button type="button" class="note-find-btn" id="note-find-next" title="Coincidencia siguiente (Enter)" aria-label="Coincidencia siguiente">
+          <svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M7.41 8.59 12 13.17l4.59-4.58L18 10l-6 6-6-6z"/></svg>
+        </button>
+        <button type="button" class="note-find-btn" id="note-find-close" title="Cerrar búsqueda (Escape)" aria-label="Cerrar búsqueda">
+          <svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M19 6.41 17.59 5 12 10.59 6.41 5 5 6.41 10.59 12 5 17.59 6.41 19 12 13.41 17.59 19 19 17.59 13.41 12z"/></svg>
+        </button>
+      </div>
     </div>
     <div class="vault-body" id="vault-body" style="display:none">
       <div id="cm-host" class="vault-cm"></div>
