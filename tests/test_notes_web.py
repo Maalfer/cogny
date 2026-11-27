@@ -91,6 +91,10 @@ class NotesCrudTests(VaultTestCase):
         self.assertContains(resp, 'id="btn-note-find"', status_code=200)
         self.assertContains(resp, 'id="note-find-panel"', status_code=200)
         self.assertContains(resp, 'id="note-find-input"', status_code=200)
+        # Django no reconoce comentarios {# … #} multilínea: se renderizan como
+        # texto y rompen la barra (anónimo flex item). Los nuestros van en una línea.
+        self.assertNotContains(resp, 'Lupa de búsqueda DENTRO')
+        self.assertNotContains(resp, 'Panel anclado al toolbar')
 
     def test_estadisticas(self):
         self.write_note("uno.md", "12345")

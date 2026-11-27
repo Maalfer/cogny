@@ -872,6 +872,7 @@ async function closeTab(idx){
   if(wasActive && dirty) await saveNow();                 // no perder edits al cerrar la pestaña activa
   tabs.splice(idx, 1);
   if(tabs.length === 0){
+    closeNoteFind();   // no dejar el panel flotando sin nota abierta
     activeTabIdx = -1; current = null; dirty = false;
     $('vault-toolbar').style.display='none'; $('vault-body').style.display='none'; $('vault-empty').style.display='flex';
     document.querySelectorAll('.tree-row.active').forEach(r=>r.classList.remove('active'));
@@ -1451,8 +1452,8 @@ function toggleViewMode(){
    usan decoraciones de CodeMirror (por eso balucm.js exporta StateField,
    Decoration y RangeSetBuilder y acepta extensiones al crear el editor). */
 const NF = {
-  open:false, q:'', caseSensitive:false, index:0, matches:[], path:null,
-  version:0, appliedVersion:0, timer:null, field:null,
+  open:false, q:'', caseSensitive:false, index:0, matches:[], readerMarks:[], path:null,
+  version:0, appliedVersion:0, timer:null, field:null, returnFocus:null,
   btn:null, panel:null, input:null, caseBtn:null, count:null, prev:null, next:null
 };
 function nfEls(){
@@ -1465,21 +1466,28 @@ function nfEls(){
 function nfFindMatches(text, q, sensitive){
   const out=[];
   if(!q || !text) return out;
-  const hay=sensitive?text:text.toLocaleLowerCase();
-  const needle=sensitive?q:q.toLocaleLowerCase();
-  let from=0;
+  // Regex con /u + /i: la comparación insensible a mayúsculas hace plegado
+  // Unicode SIN alterar la longitud del texto (toLowerCase() puede convertir
+  // "İ" en dos code units y desplazar todos los offsets). Escapamos la query
+  // porque es texto del usuario, no un patrón.
+  const escaped=q.replace(/[.*+?^${}()|[\]\\]/g,'\\$&');
+  let re;
+  try{ re=new RegExp(escaped, sensitive?'gu':'giu'); }
+  catch(_){ try{ re=new RegExp(escaped, sensitive?'g':'gi'); }catch(__){ return out; } }
+  let m, guard=0;
   // Tope generoso: evita congelar la pestaña si alguien busca "a" en una nota enorme.
-  for(let guard=0; guard<20000; guard++){
-    const i=hay.indexOf(needle, from);
-    if(i<0) break;
-    out.push({from:i, to:i+needle.length});
-    from=i+needle.length;
+  while((m=re.exec(text))!==null && guard++<20000){
+    if(m[0].length===0){ re.lastIndex++; continue; }
+    out.push({from:m.index, to:m.index+m[0].length});
   }
   return out;
 }
 function nfDecorations(doc){
   const CM=window.BaluCM;
   const set=new CM.RangeSetBuilder();
+  // Ésta es la única fuente de coincidencias en modo edición: el StateField se
+  // recalcula en cada transacción que enviamos y deja NF.matches listo para el
+  // contador y para navegar, sin volver a escanear el documento.
   NF.matches=nfFindMatches(doc.toString(), NF.q, NF.caseSensitive);
   NF.matches.forEach((m,i)=>set.add(m.from,m.to,CM.Decoration.mark({
     class:'note-find-hit'+(i===NF.index?' is-active':'')
@@ -1509,8 +1517,10 @@ function nfUpdateUI(){
   NF.input.setAttribute('aria-invalid', NF.q && !n ? 'true':'false');
 }
 function nfClearReaderMarks(){
+  NF.readerMarks=[];
   const rd=$('cm-reader'); if(!rd) return;
   rd.querySelectorAll('mark.note-find-hit').forEach(m=>m.replaceWith(document.createTextNode(m.textContent)));
+  rd.normalize();
 }
 /* Marca las coincidencias sobre el HTML ya renderizado. Aplanamos los nodos de
    texto para que una búsqueda que cruza etiquetas (p.ej. "foo **bar**") también
@@ -1528,7 +1538,9 @@ function nfMarkReader(scroll){
       return NodeFilter.FILTER_ACCEPT;
     }});
     let node;
-    while((node=walker.nextNode())){ offsets.push(full.length); nodes.push(node); full+=node.nodeValue; }
+    // Un separador entre bloques evita coincidencias falsas que crucen dos
+    // párrafos/elementos (p.ej. "foo" + "bar" => "foobar").
+    while((node=walker.nextNode())){ if(full) full+='\n'; offsets.push(full.length); nodes.push(node); full+=node.nodeValue; }
   }
   NF.matches=nfFindMatches(full, NF.q, NF.caseSensitive);
   if(NF.index>=NF.matches.length) NF.index=0;
@@ -1548,7 +1560,9 @@ function nfMarkReader(scroll){
       const a=Math.max(m.from,base)-base, b=Math.min(m.to,base+len)-base;
       if(b<=a) continue;
       if(!byNode.has(k)) byNode.set(k,[]);
-      byNode.get(k).push({a,b,active:i===NF.index});
+      // idx conserva la coincidencia origen: una coincidencia que cruza varios
+      // nodos se parte en varios <mark>, pero para navegar queremos el primero.
+      byNode.get(k).push({a,b,idx:i,active:i===NF.index});
     }
   });
   [...byNode.entries()].map(([k,ranges])=>({k,ranges})).sort((x,y)=>y.k-x.k).forEach(g=>{
@@ -1562,6 +1576,7 @@ function nfMarkReader(scroll){
       mark.className='note-find-hit'+(r.active?' is-active':'');
       mark.textContent=val.slice(r.a,r.b);
       frag.appendChild(mark);
+      if(!NF.readerMarks[r.idx]) NF.readerMarks[r.idx]=mark;
       pos=r.b;
     });
     if(pos<val.length) frag.appendChild(document.createTextNode(val.slice(pos)));
@@ -1569,7 +1584,7 @@ function nfMarkReader(scroll){
   });
   nfUpdateUI();
   if(scroll && NF.matches.length){
-    const active=rd.querySelector('mark.note-find-hit.is-active');
+    const active=NF.readerMarks[NF.index] || rd.querySelector('mark.note-find-hit.is-active');
     if(active) active.scrollIntoView({block:'center', behavior:'smooth'});
   }
 }
@@ -1577,10 +1592,12 @@ function nfApply(scroll){
   if(!NF.open || !current) return;
   if(NF.path!==current.path){ NF.path=current.path; NF.index=0; }
   if(viewMode==='edit'){
-    NF.matches=nfFindMatches(ED?ED.getValue():'', NF.q, NF.caseSensitive);
-    if(NF.index>=NF.matches.length) NF.index=0;
+    // Un único dispatch: el StateField recalcula las decoraciones y actualiza
+    // NF.matches con el documento vivo (ED.getValue(), no current.content).
     NF.version++;
     if(ED) try{ ED.view.dispatch({}); }catch(_){}
+    if(!ED || !NF.field) NF.matches=nfFindMatches(ED?ED.getValue():'', NF.q, NF.caseSensitive);
+    if(NF.index>=NF.matches.length) NF.index=0;
     nfUpdateUI();
     if(scroll && NF.matches.length) nfGoTo(NF.index);
   } else {
@@ -1599,14 +1616,21 @@ function nfGoTo(i){
     const rd=$('cm-reader');
     if(rd){
       rd.querySelectorAll('mark.note-find-hit.is-active').forEach(el=>el.classList.remove('is-active'));
-      const marks=rd.querySelectorAll('mark.note-find-hit');
-      if(marks[NF.index]) marks[NF.index].classList.add('is-active');
+      // readerMarks tiene una entrada por coincidencia (no por <mark>), así que
+      // funciona aunque una coincidencia esté partida entre varios nodos.
+      const mark=NF.readerMarks[NF.index] || rd.querySelectorAll('mark.note-find-hit')[NF.index];
+      if(mark) mark.classList.add('is-active');
       nfUpdateUI();
-      if(marks[NF.index]) marks[NF.index].scrollIntoView({block:'center',behavior:'smooth'});
+      if(mark) mark.scrollIntoView({block:'center',behavior:'smooth'});
     }
   }
 }
-function nfStep(dir){ if(NF.matches.length) nfGoTo(NF.index+dir); }
+function nfStep(dir){
+  // Si el usuario da Enter justo después de escribir, aplica primero el texto
+  // pendiente para no navegar con una lista de coincidencias antigua.
+  if(NF.timer){ clearTimeout(NF.timer); NF.timer=null; nfApply(false); }
+  if(NF.matches.length) nfGoTo(NF.index+dir);
+}
 function nfRefresh(opts){
   opts=opts||{};
   if(!NF.open) return;
@@ -1619,6 +1643,7 @@ function toggleNoteFind(force){
   const show=(force===undefined)?!NF.open:force;
   if(show){
     if(!current || $('vault-toolbar').style.display==='none') return;
+    if(!NF.open) NF.returnFocus=document.activeElement;   // para devolver el foco al cerrar
     NF.open=true;
     NF.panel.hidden=false;
     NF.btn.classList.add('on');
@@ -1644,6 +1669,10 @@ function closeNoteFind(){
   }
   nfClearReaderMarks();
   if(ED){ NF.version++; try{ ED.view.dispatch({}); }catch(_){} }
+  const back=NF.returnFocus; NF.returnFocus=null;
+  if(back && back.isConnected && typeof back.focus==='function' && back!==NF.input){
+    try{ back.focus(); }catch(_){}
+  }
 }
 
 /* ════════════ Editor Live Preview (CodeMirror) ════════════ */
@@ -2556,13 +2585,14 @@ nfEls();
 NF.btn.addEventListener('click', ()=>toggleNoteFind());
 NF.input.addEventListener('input', ()=>{
   NF.q=NF.input.value; NF.index=0;
-  nfRefresh();
+  nfRefresh({debounce:true,scroll:false});   // no reescanear la nota en cada tecla
 });
 NF.input.addEventListener('keydown', e=>{
   if(e.key==='Enter'){ e.preventDefault(); nfStep(e.shiftKey?-1:1); }
   else if(e.key==='Escape'){ e.preventDefault(); e.stopPropagation(); closeNoteFind(); }
 });
 NF.caseBtn.addEventListener('click', ()=>{
+  clearTimeout(NF.timer); NF.timer=null;
   NF.caseSensitive=!NF.caseSensitive;
   NF.caseBtn.setAttribute('aria-pressed',NF.caseSensitive?'true':'false');
   NF.index=0; NF.input.focus(); nfApply(false);
@@ -2763,6 +2793,8 @@ document.addEventListener('keydown', e=>{
   else if(e.key.toLowerCase()==='f' && !e.shiftKey){
     const _t=document.activeElement;
     if(_t && _t.tagName==='INPUT' && _t!==NF.input) return;   // no robes Ctrl+F a otros campos
+    if(_t && _t.tagName==='TEXTAREA') return;
+    if(!current || $('vault-toolbar').style.display==='none') return;   // sin nota: Ctrl+F del navegador
     e.preventDefault(); toggleNoteFind(true);
   }
   else if(e.key==='n'&&!e.shiftKey){
