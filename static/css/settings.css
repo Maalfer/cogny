@@ -189,3 +189,4 @@ body.role-readonly .stx-revoke{ display: none !important; }
 :root[data-theme="light"] .stx-ico-theme{ background: rgba(139,92,246,.12); color: #7c3aed; }
 :root[data-theme="dracula"] .stx-ico-theme{ background: rgba(189,147,249,.18); color: #bd93f9; }
 :root[data-theme="pink"] .stx-ico-theme{ background: rgba(168,85,247,.14); color: #9333ea; }
+:root[data-theme="alto-contraste"] .stx-ico-theme{ background: rgba(255,212,0,.16); color: #ffd400; }

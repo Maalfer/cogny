@@ -327,6 +327,17 @@ class AccountTests(VaultTestCase):
         self.assertEqual(self.json_post("/api/profile/set-theme",
                                         {"theme": "inventado"}).status_code, 400)
 
+    def test_tema_alto_contraste(self):
+        """Se puede elegir y sale en el selector de la página de ajustes."""
+        resp = self.json_post("/api/profile/set-theme",
+                              {"theme": "alto-contraste"})
+        self.assertEqual(resp.status_code, 200)
+        self.user.refresh_from_db()
+        self.assertEqual(self.user.theme, "alto-contraste")
+        html = self.client.get("/settings/").content.decode()
+        self.assertIn('data-theme="alto-contraste"', html)
+        self.assertIn("Alto contraste", html)
+
     def test_el_propietario_crea_un_invitado_de_solo_lectura(self):
         resp = self.json_post("/api/users/create", {
             "username": "lector", "password": "clave-larga-1", "role": "viewer"})

@@ -2428,3 +2428,147 @@ solo fade */
 html{ touch-action: manipulation; }
 /* Teclado abierto: no reservar el margen del indicador de inicio. */
 html.kb-open .notes-body .vault{ padding-bottom: 0; }
+
+/* =============================================
+   ALTO CONTRASTE — para leer apuntes en clase, con poca luz o con baja visión.
+
+   Nada de translucidez ni degradados: cada superficie es opaca y cada límite
+   se ve. Amarillo puro sobre negro es la combinación que mejor se lee a
+   distancia, y --text3 se mantiene claro (no el gris apagado de los otros
+   temas oscuros) para que el texto secundario también aguante un proyector.
+   El foco se marca siempre con un borde grueso.
+   ============================================= */
+:root[data-theme="alto-contraste"]{
+  color-scheme: dark;
+  --bg: #000000;
+  --bg2: #0a0a0a;
+  --bg3: #171717;
+  --bg4: #242424;
+  --text: #ffffff;
+  --text2: #f0f0f0;
+  --text3: #cccccc;
+  --border: #a6a6a6;
+  --cyan: #ffd400;
+  --cyan-hover: #ffe566;
+  --cyan-dim: rgba(255,212,0,.18);
+  --cyan-border: #ffd400;
+  --red: #ff8080;
+}
+:root[data-theme="alto-contraste"] body,
+:root[data-theme="alto-contraste"] body.subapp-body{
+  background: #000;
+  color: #fff;
+}
+:root[data-theme="alto-contraste"] ::selection{ background: #ffd400; color: #000; }
+:root[data-theme="alto-contraste"] ::-webkit-scrollbar-thumb{ background: #ffd400; }
+:root[data-theme="alto-contraste"] ::-webkit-scrollbar-thumb:hover{ background: #ffe566; }
+:root[data-theme="alto-contraste"] :focus-visible{
+  outline: 3px solid #ffd400;
+  outline-offset: 2px;
+}
+/* Superficies: bordes dobles y sin sombras, que sobre negro no aportan nada. */
+:root[data-theme="alto-contraste"] .app-card{
+  background: #000;
+  border: 2px solid var(--border);
+  box-shadow: none;
+}
+:root[data-theme="alto-contraste"] .app-card:hover{
+  background: #101010;
+  border-color: var(--cyan);
+  box-shadow: none;
+}
+:root[data-theme="alto-contraste"] #sidebar{
+  background: #000;
+  border-right: 2px solid var(--border);
+}
+:root[data-theme="alto-contraste"] #bottom-nav{
+  background: #000;
+  border-top: 2px solid var(--border);
+}
+:root[data-theme="alto-contraste"] .bh-header{
+  background: #000;
+  border-bottom: 2px solid var(--border);
+}
+:root[data-theme="alto-contraste"] .bh-version{
+  background: var(--cyan);
+  color: #000;
+  border: 2px solid var(--cyan);
+}
+:root[data-theme="alto-contraste"] .color-btn.active{ border-color: var(--cyan); }
+:root[data-theme="alto-contraste"] .bh-nav-spinner{
+  border: 3px solid var(--border);
+  border-top-color: var(--cyan);
+}
+/* Formularios */
+:root[data-theme="alto-contraste"] input,
+:root[data-theme="alto-contraste"] textarea,
+:root[data-theme="alto-contraste"] select{
+  background: #000;
+  color: #fff;
+  border: 2px solid var(--border);
+}
+:root[data-theme="alto-contraste"] input::placeholder,
+:root[data-theme="alto-contraste"] textarea::placeholder{ color: var(--text3); }
+:root[data-theme="alto-contraste"] input:focus,
+:root[data-theme="alto-contraste"] textarea:focus,
+:root[data-theme="alto-contraste"] select:focus{
+  border-color: var(--cyan);
+  box-shadow: none;
+  outline: 3px solid var(--cyan);
+  outline-offset: 1px;
+}
+/* Botones: texto negro sobre amarillo, al revés que en el resto de temas. */
+:root[data-theme="alto-contraste"] .btn-primary{
+  background: var(--cyan);
+  color: #000;
+  border: 2px solid var(--cyan);
+  font-weight: 800;
+}
+:root[data-theme="alto-contraste"] .btn-primary:hover{ background: var(--cyan-hover); }
+:root[data-theme="alto-contraste"] .btn-secondary{
+  background: #000;
+  color: #fff;
+  border: 2px solid var(--border);
+}
+:root[data-theme="alto-contraste"] .btn-secondary:hover{ background: var(--bg3); }
+:root[data-theme="alto-contraste"] .cal-day.today{ color: #000; }
+:root[data-theme="alto-contraste"] .cal-day.today.selected{
+  box-shadow: 0 0 0 3px #000, 0 0 0 5px var(--cyan);
+}
+/* Chat, avisos y menús */
+:root[data-theme="alto-contraste"] .chat-bubble.me{
+  background: var(--cyan);
+  color: #000;
+  border: 2px solid var(--cyan);
+}
+:root[data-theme="alto-contraste"] .chat-bubble.them{
+  background: var(--bg3);
+  color: #fff;
+  border: 1px solid var(--border);
+}
+:root[data-theme="alto-contraste"] .pf-toast,
+:root[data-theme="alto-contraste"] .bh-toast,
+:root[data-theme="alto-contraste"] .vault-settings-menu{
+  background: #000;
+  color: #fff;
+  border: 2px solid var(--border);
+  box-shadow: none;
+}
+/* Selector de temas */
+:root[data-theme="alto-contraste"] .pf-theme-btn{
+  border: 1px solid var(--border);
+}
+:root[data-theme="alto-contraste"] .pf-theme-btn.active{
+  border: 2px solid var(--cyan);
+}
+.pf-theme-alto-contraste{
+  background: linear-gradient(135deg, #000000 50%, #ffd400 50%);
+  color: #000;
+  border: 2px solid #fff;
+}
+/* La miniatura «Oscuro» debe seguir siendo oscura dentro de este tema. */
+:root[data-theme="alto-contraste"] .pf-theme-dark{
+  background: #000;
+  color: #ffd400;
+  border: 1px solid var(--border);
+}

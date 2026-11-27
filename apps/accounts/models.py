@@ -24,6 +24,7 @@ class User(AbstractUser):
         ("pink", "Rosa"),
         ("gold", "Dorado"),
         ("dark-cristal", "Dark Cristal"),
+        ("alto-contraste", "Alto contraste"),
     )
 
     ROLE_OWNER = "owner"

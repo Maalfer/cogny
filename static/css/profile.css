@@ -738,3 +738,14 @@
 :root[data-theme="dracula"] .pfx-badge-editor{ color: #50fa7b; }
 /* Rosa: el icono de accesos combina mejor en violeta que en verde */
 :root[data-theme="pink"] .pfx-ico-lock{ background: rgba(168,85,247,.14); color: #9333ea; }
+/* Alto contraste: las sombras no se ven sobre negro, así que se cambian por
+   bordes visibles; los iconos usan el amarillo del acento, no verde apagado. */
+:root[data-theme="alto-contraste"] .pfx{ --pfx-shadow: none; }
+:root[data-theme="alto-contraste"] .pfx-avatar{ box-shadow: 0 0 0 2px var(--cyan); }
+:root[data-theme="alto-contraste"] .pfx-toast{
+  box-shadow: none;
+  border: 2px solid var(--border);
+}
+:root[data-theme="alto-contraste"] .pfx-ico-lock{ background: rgba(255,212,0,.16); color: #ffd400; }
+:root[data-theme="alto-contraste"] .pfx-ico-access,
+:root[data-theme="alto-contraste"] .pfx-badge-editor{ background: rgba(255,212,0,.12); color: #ffd400; }

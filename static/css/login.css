@@ -38,6 +38,15 @@
   --auth-glow:rgba(244,215,114,.14);
   --auth-grid:rgba(255,255,255,.045);
 }
+/* Alto contraste: fondo ambiental opaco y tarjeta con borde, sin resplandor
+   difuso (aquí el brillo se reserva para el amarillo del acento). */
+:root[data-theme="alto-contraste"]{
+  --auth-a:#ffd400; --auth-b:#ffd400; --auth-c:#ffffff;
+  --auth-glow:rgba(255,212,0,.12);
+  --auth-card-inset:#000000;
+  --auth-card-shadow:0 0 0 2px #a6a6a6;
+  --auth-grid:rgba(255,255,255,.10);
+}
 
 .auth-body{
   position:relative;
