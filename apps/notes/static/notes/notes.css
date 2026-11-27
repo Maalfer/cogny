@@ -394,8 +394,9 @@
 .share-status-dot{width:7px;height:7px;border-radius:50%;background:#16a34a;flex-shrink:0}
 .share-status-row.expired{color:#fca5a5}
 .share-status-row.expired .share-status-dot{background:#f87171}
-/* Duración del enlace editable: número + unidad + atajos. Los límites los
-   manda el servidor, aquí sólo se pinta (y se oculta si la escritura va off). */
+/* Duración del acceso: número + unidad + atajos, también en modo lectura.
+   Los límites los manda el servidor; aquí sólo se pinta. Con «sin caducidad»
+   el número sobra y el selector ocupa toda la línea. */
 .share-duration-row{margin:-.2rem 0 .9rem;padding:.7rem .8rem;border:1px solid var(--vault-line);border-radius:10px;background:rgba(255,255,255,.03)}
 .share-duration-row[hidden]{display:none}
 .share-duration-row>label{display:block;color:#fff;font-size:.85rem;font-weight:600;margin-bottom:.45rem}
@@ -404,6 +405,8 @@
 .share-duration-controls select{flex:0 0 112px;cursor:pointer}
 .share-duration-controls input:focus,.share-duration-controls select:focus{outline:none;border-color:var(--vault-accent)}
 .share-duration-controls input[aria-invalid="true"]{border-color:#f87171}
+.share-duration-row.forever .share-duration-controls input{display:none}
+.share-duration-row.forever .share-duration-controls select{flex:1 1 auto}
 .share-duration-presets{display:flex;gap:.35rem;flex-wrap:wrap;margin-top:.5rem}
 .share-duration-presets button{background:rgba(255,255,255,.06);border:1px solid var(--vault-line);border-radius:99px;padding:.2rem .6rem;color:rgba(255,255,255,.7);font-size:.74rem;cursor:pointer}
 .share-duration-presets button:hover{border-color:var(--vault-accent);color:#fff}

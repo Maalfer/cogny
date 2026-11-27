@@ -2119,14 +2119,15 @@ document.addEventListener('scroll', hideCtx, true);
 let shareItem = null;
 let shareWriteOn = false;
 /* Último estado que dio el servidor para el enlace abierto (null = no hay
-   enlace). `expires_at` llega sólo en los enlaces editables; con él se pinta
-   la cuenta atrás sin volver a preguntar. */
+   enlace). `expires_at` llega en cualquier enlace con caducidad, también en
+   los de lectura; con él se pinta la cuenta atrás sin volver a preguntar. */
 let shareState = null;
 let shareTicker = null;
 /* Los valores iniciales son sólo un fallback: `share/status` y
    `share/create` mandan `limits` y son la fuente de verdad. */
 let shareLimits = { min_minutes: 1, max_minutes: 1440, default_minutes: 10 };
 let shareDurationMinutes = shareLimits.default_minutes;
+let shareDurationForever = false;
 let shareDurationTouched = false;
 
 function closeShareModal(){
@@ -2149,6 +2150,10 @@ function fmtShareRemaining(ms){
 function fmtMinutes(min){
   min = Math.max(1, Math.round(Number(min) || shareLimits.default_minutes));
   if(min < 60) return min + (min===1 ? ' minuto' : ' minutos');
+  if(min >= 1440 && min % 1440 === 0){
+    const d = min/1440;
+    return d + (d===1 ? ' día' : ' días');
+  }
   const h = Math.floor(min/60), rest = min%60;
   return h + (h===1 ? ' hora' : ' horas') + (rest ? ' ' + rest + ' min' : '');
 }
@@ -2156,6 +2161,11 @@ function fmtMinutes(min){
 function updateUnitConstraints(){
   const unit = $('share-duration-unit').value;
   const field = $('share-duration-value');
+  if(unit === 'forever'){
+    field.disabled = true;   // «sin caducidad» no lleva número
+    return;
+  }
+  field.disabled = false;
   if(unit === 'hours'){
     field.min = String(1/60);
     field.max = String(shareLimits.max_minutes/60);
@@ -2170,6 +2180,7 @@ function updateUnitConstraints(){
 /* Lo que el usuario ha escrito, convertido a minutos enteros. El servidor
    vuelve a validar; esto es sólo para no mandar basura y avisar al instante. */
 function readDuration(){
+  if($('share-duration-unit').value === 'forever') return {forever: true};
   const field = $('share-duration-value');
   const raw = field.value.trim();
   const num = Number(raw);
@@ -2191,13 +2202,27 @@ function updateDurationUI(){
   box.textContent = msg;
   box.hidden = !msg;
   $('share-duration-value').setAttribute('aria-invalid', msg ? 'true' : 'false');
-  if(!msg) shareDurationMinutes = result.minutes;
+  if(!msg){
+    shareDurationForever = result.forever === true;
+    shareDurationMinutes = shareDurationForever ? null : result.minutes;
+  }
+  $('share-duration-row').classList.toggle('forever', shareDurationForever);
   refreshShareBlurb();
 }
 
 /* Pone el campo en la unidad más legible: 120 minutos se muestra como 2 horas,
    90 se queda en minutos. Nunca sale de los límites del servidor. */
 function setDuration(minutes){
+  if(minutes === null){
+    shareDurationForever = true;
+    shareDurationMinutes = null;
+    $('share-duration-unit').value = 'forever';
+    $('share-duration-value').value = '';
+    updateUnitConstraints();
+    updateDurationUI();
+    return;
+  }
+  shareDurationForever = false;
   const m = Math.min(shareLimits.max_minutes,
                      Math.max(shareLimits.min_minutes,
                               Math.round(Number(minutes) || shareLimits.default_minutes)));
@@ -2229,7 +2254,8 @@ function applyLimits(limits){
   });
   $('share-duration-help').textContent =
     'El enlace dejará de funcionar pasado ese tiempo. Entre ' +
-    fmtMinutes(shareLimits.min_minutes) + ' y ' + fmtMinutes(shareLimits.max_minutes) + '.';
+    fmtMinutes(shareLimits.min_minutes) + ' y ' + fmtMinutes(shareLimits.max_minutes) +
+    '. En modo lectura también puedes elegir «sin caducidad».';
   if(!shareDurationTouched) setDuration(shareLimits.default_minutes);
   else updateDurationUI();
 }
@@ -2260,6 +2286,7 @@ function renderShareStatus(){
   }
   let txt = 'Enlace activo · ' + (shareState.can_write ? 'lectura y escritura' : 'sólo lectura');
   if(remaining !== null) txt += ' · caduca en ' + fmtShareRemaining(remaining);
+  else txt += ' · sin caducidad';
   $('share-link-field').value = shareState.url || '';
   $('share-status-text').textContent = txt;
   $('share-stop').style.display = '';
@@ -2276,19 +2303,27 @@ function startShareTicker(){
    la escritura encendida —o "10 minutos" con 4 horas elegidas— sería la peor
    manera de enterarse. */
 function refreshShareBlurb(){
-  const dur = fmtMinutes(shareDurationMinutes);
+  const dur = shareDurationForever ? null : fmtMinutes(shareDurationMinutes);
+  // La pista del interruptor siempre habla de escritura, aunque ahora esté
+  // apagado: si el enlace actual no caduca, mostramos la duración que se
+  // aplicaría al encenderlo, no «caduca en sin caducidad».
+  const writeDur = dur || fmtMinutes(shareLimits.default_minutes);
   $('share-blurb').textContent = shareWriteOn
-    ? 'Cualquiera con el enlace podrá leer y editar esta nota, sin cuenta. Caduca en ' + dur + '.'
-    : 'Cualquiera con el enlace podrá ver esta nota en modo lectura, sin necesidad de cuenta.';
+    ? 'Cualquiera con el enlace podrá leer y editar esta nota, sin cuenta. Caduca en ' + writeDur + '.'
+    : 'Cualquiera con el enlace podrá ver esta nota en modo lectura, sin necesidad de cuenta. ' +
+      (dur ? 'Caduca en ' + dur + '.' : 'Sin caducidad.');
   $('share-write-hint').textContent =
-    'Quien tenga el enlace podrá escribir en la nota, sin cuenta · caduca en ' + dur;
-  $('share-warn-ttl').textContent = dur;
+    'Quien tenga el enlace podrá escribir en la nota, sin cuenta · caduca en ' + writeDur;
+  $('share-warn-ttl').textContent = writeDur;
   $('share-write-warn').classList.toggle('show', shareWriteOn);
-  $('share-duration-row').hidden = !shareWriteOn;
 }
 
 function setShareWrite(on){
+  // En modo escritura no existe «sin caducidad»: al encenderlo volvemos a la
+  // duración por defecto en lugar de dejar un enlace editable eterno.
+  if(on && shareDurationForever) setDuration(shareLimits.default_minutes);
   shareWriteOn = on;
+  $('share-duration-unit').querySelector('[value="forever"]').disabled = on;
   $('share-write-switch').classList.toggle('on', on);
   $('share-write-switch').setAttribute('aria-checked', String(on));
   refreshShareBlurb();
@@ -2297,6 +2332,7 @@ function setShareWrite(on){
 async function openShareModal(it){
   shareItem = it;
   shareState = null;
+  shareDurationForever = false;
   shareDurationTouched = false;
   $('share-modal').classList.add('show');
   $('share-loading').style.display=''; $('share-body').style.display='none';
@@ -2308,14 +2344,15 @@ async function openShareModal(it){
     // Si la nota aún no tiene enlace, se crea en el acto con escritura y la
     // duración por defecto: el enlace aparece listo para copiar sin tener que
     // pulsar "Guardar" primero. Si ya había enlace se respeta lo tuviera
-    // configurado (una lectura compartida no se convierte en editable sólo
-    // por abrir el modal).
+    // configurado: ni se vuelve editable al abrir el modal ni se le añade
+    // caducidad a una lectura que la tenía desactivada.
     const res = await fetch('/api/notes/share/status?path='+encodeURIComponent(it.path)).then(r=>r.json());
     applyLimits(res.limits);
     if(res.shared){
       shareState = res;
       setShareWrite(!!res.can_write);
-      if(res.can_write && res.duration_minutes) setDuration(res.duration_minutes);
+      if(res.duration_minutes) setDuration(res.duration_minutes);
+      else if(!res.can_write) setDuration(null);   // lectura sin caducidad
     }else{
       const created = await api('/api/notes/share/create',
                                 {path: it.path, can_write: true});
@@ -2345,6 +2382,10 @@ $('share-duration-value').addEventListener('input', ()=>{
 });
 $('share-duration-unit').addEventListener('change', ()=>{
   shareDurationTouched = true;
+  if($('share-duration-unit').value === 'forever'){
+    setDuration(null);
+    return;
+  }
   // El número visible está en la unidad antigua: recalcula desde los minutos
   // ya conocidos para que 10 minutos no se convierta en 10 horas.
   setDuration(shareDurationMinutes);
@@ -2358,25 +2399,29 @@ document.querySelectorAll('#share-duration-row [data-minutes]').forEach(btn=>{
 
 $('share-save').addEventListener('click', async ()=>{
   if(!shareItem) return;
-  let minutes = null;
-  if(shareWriteOn){
-    const result = readDuration();
-    if(result.error){
-      updateDurationUI();
-      $('share-duration-value').focus();
-      return;
-    }
-    minutes = result.minutes;
-    shareDurationMinutes = minutes;
+  const result = readDuration();
+  if(result.error){
+    updateDurationUI();
+    $('share-duration-value').focus();
+    return;
   }
+  // La duración se envía en los dos modos: antes sólo se enviaba al compartir
+  // para editar, por eso una nota compartida en lectura no podía limitarse.
+  const forever = result.forever === true;
+  if(forever && shareWriteOn){
+    alert('El enlace con escritura debe tener caducidad');
+    return;
+  }
+  const minutes = forever ? 'forever' : result.minutes;
+  if(!forever) shareDurationMinutes = minutes;
   const btn=$('share-save'); btn.disabled=true; btn.textContent='Guardando…';
   try{
-    const body = {path: shareItem.path, can_write: shareWriteOn};
-    if(shareWriteOn) body.duration_minutes = minutes;
+    const body = {path: shareItem.path, can_write: shareWriteOn, duration_minutes: minutes};
     const res = await api('/api/notes/share/create', body);
     if(res.error){ alert(res.error); return; }
     applyLimits(res.limits);
     if(res.duration_minutes) setDuration(res.duration_minutes);
+    else setDuration(null);          // lectura sin caducidad
     shareState = res;
     renderShareStatus();
   }catch(e){

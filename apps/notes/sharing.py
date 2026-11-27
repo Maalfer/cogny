@@ -1,14 +1,16 @@
-"""Caducidad de los enlaces públicos con permiso de escritura.
+"""Caducidad de los enlaces públicos de una nota.
 
-El enlace editable es una credencial sin autenticar (el token lo es todo),
-por eso siempre caduca y nunca puede pedirse "para siempre": la duración la
-elige el dueño en el modal, entre 1 minuto y un tope configurable por
-instalación (`SHARE_WRITE_MAX_MINUTES`, 24 h por defecto). Los enlaces de
-sólo lectura no tienen caducidad y no pasan por aquí.
+Todos los enlaces son una credencial sin autenticar (el token lo es todo), así
+que el dueño elige en el modal cuánto tiempo siguen vivos, entre 1 minuto y un
+tope configurable por instalación (`SHARE_WRITE_MAX_MINUTES`, 24 h por
+defecto). Los enlaces con escritura SIEMPRE caducan; los de sólo lectura
+pueden pedir también «sin caducidad» (el comportamiento de siempre).
 
 Toda la lógica de límites, formato y validación vive en este módulo para que
 la vista sólo tenga que traducir el resultado a JSON.
 """
+
+FOREVER = "forever"
 from datetime import timedelta
 
 from django.conf import settings
@@ -47,23 +49,34 @@ def human(minutes: int) -> str:
     minutes = max(1, int(minutes))
     if minutes < 60:
         return f"{minutes} min"
+    if minutes >= 1440 and minutes % 1440 == 0:
+        days = minutes // 1440
+        return f"{days} {'día' if days == 1 else 'días'}"
     hours, rest = divmod(minutes, 60)
     label = f"{hours} h"
     return label + (f" {rest} min" if rest else "")
 
 
-def parse_duration_minutes(value) -> tuple[int | None, str | None]:
+def parse_duration_minutes(value, *, allow_forever=False) -> tuple[int | None, str | None]:
     """`(minutos, None)` o `(None, error)` para el campo `duration_minutes`.
 
     Acepta enteros y su representación en texto (el frontend envía número,
     pero un cliente HTTP puede mandar "90"). Rechaza booleanos, decimales y
     basura tipo "1e3" en vez de dejar que `int()` los trague a medias.
+
+    Con `allow_forever=True`, `0` o `"forever"` significan «sin caducidad» y
+    devuelven `(None, None)`. Los enlaces con escritura no lo permiten: su
+    token es una credencial sin autenticar y siempre debe vencer.
     """
     bounds = limits()
     if value is None or (isinstance(value, str) and not value.strip()):
         return bounds["default_minutes"], None
     if isinstance(value, bool):
         return None, "La duración debe ser un número de minutos."
+    if isinstance(value, str) and value.strip().lower() == FOREVER:
+        if allow_forever:
+            return None, None
+        return None, "Los enlaces con escritura deben caducar."
     if isinstance(value, float) and not value.is_integer():
         return None, "La duración debe ser un número entero de minutos."
     try:
@@ -72,6 +85,8 @@ def parse_duration_minutes(value) -> tuple[int | None, str | None]:
         return None, "La duración debe ser un número de minutos."
     if isinstance(value, str) and str(minutes) != value.strip().lstrip("+"):
         return None, "La duración debe ser un número entero de minutos."
+    if minutes == 0 and allow_forever:
+        return None, None
     if minutes < bounds["min_minutes"] or minutes > bounds["max_minutes"]:
         return None, (
             f"La duración debe estar entre {human(bounds['min_minutes'])} "
@@ -86,7 +101,7 @@ def ttl(minutes: int) -> timedelta:
 
 
 def configured_minutes(share) -> int | None:
-    """Duración con que se guardó el enlace (None si es de sólo lectura).
+    """Duración con que se guardó el enlace (None si no caduca).
 
     No añadimos columna a la BD: `expires_at` y `updated_at` se escriben en el
     mismo `save()`, así que su diferencia ES la duración elegida, incluso en

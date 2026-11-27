@@ -643,10 +643,11 @@ def share_create(request):
     Reutiliza el token existente si la nota ya se había compartido antes, para
     que el enlace no cambie cada vez que se reabre el modal de "Compartir".
     `can_write` decide si el enlace es de sólo lectura o también deja escribir
-    en la nota. Si es editable, `duration_minutes` fija cuánto vive el token
-    (por defecto 10 minutos, con tope de seguridad); apagar la escritura quita
-    la caducidad y lo deja como el enlace de lectura de siempre. La duración se
-    valida aquí, en el servidor: el modal es sólo comodidad, no control.
+    en la nota. `duration_minutes` fija cuánto vive el token en ambos modos
+    (por defecto 10 minutos si se omite al compartir para editar); los enlaces
+    de lectura pueden pedir «sin caducidad» con `0` o `"forever"`, que es como
+    se compartían siempre. La duración se valida aquí, en el servidor: el
+    modal es sólo comodidad, no control.
     """
     root = vault.root()
     target, err = _resolve(root, as_text(request.data.get("path")).strip())
@@ -655,10 +656,16 @@ def share_create(request):
     if not target.exists() or target.suffix.lower() != ".md":
         return _err("Nota no encontrada", 404)
 
-    minutes = None
-    if request.data.get("can_write"):
+    can_write = bool(request.data.get("can_write"))
+    raw_duration = request.data.get("duration_minutes")
+    if not can_write and raw_duration is None:
+        # Compatibilidad: compartir en lectura sin tocar el campo sigue dando
+        # el enlace de siempre, sin caducidad. El modal envía el campo (con
+        # "forever" o con minutos) cuando el dueño elige duración.
+        minutes = None
+    else:
         minutes, err = sharing.parse_duration_minutes(
-            request.data.get("duration_minutes"))
+            raw_duration, allow_forever=not can_write)
         if err:
             return _err(err)
 
@@ -666,9 +673,9 @@ def share_create(request):
         path=vault.rel_of(root, target),
         defaults={"token": secrets.token_urlsafe(16)},
     )
-    share.can_write = bool(request.data.get("can_write"))
+    share.can_write = can_write
     share.expires_at = (
-        timezone.now() + sharing.ttl(minutes) if share.can_write else None
+        timezone.now() + sharing.ttl(minutes) if minutes is not None else None
     )
     share.save(update_fields=["can_write", "expires_at", "updated_at"])
     payload = _share_payload(request, share)
@@ -919,6 +926,9 @@ def shared_note_view(request, token):
     if share.expires_at:
         seconds_left = max(0, int((share.expires_at - timezone.now()).total_seconds()))
         expires_minutes = max(1, (seconds_left + 59) // 60)
+    # '1440 min' no le dice mucho a quien abre el enlace: el mismo formato
+    # que usa el modal («1 día», «1 h 30 min») en el banner de la nota.
+    expires_label = sharing.human(expires_minutes) if expires_minutes else None
     response = render(request, "notes/shared.html", {
         "token": token,
         "note_name": target.stem,
@@ -928,6 +938,7 @@ def shared_note_view(request, token):
         # que la página compartida mintiera sobre quién es quien la mira.
         "can_edit": share.can_write,
         "expires_minutes": expires_minutes,
+        "expires_label": expires_label,
         "assets": assets,
         "has_images": has_images,
     })

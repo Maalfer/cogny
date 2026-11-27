@@ -17,8 +17,10 @@ importancia:
    dárselo a una IA que gestione la nota por HTTP sin sesión.
 6. El enlace editable CADUCA a los 10 minutos (`SharedNote.expires_at`), para
    que no quede escribible para siempre porque el dueño olvide revocarlo. Al
-   vencer, la nota deja de estar compartida y todo `/s/<token>/...` da 404. El
-   enlace de sólo lectura sigue sin caducidad.
+   vencer, la nota deja de estar compartida y todo `/s/<token>/...` da 404.
+   El enlace de sólo lectura también puede limitarse en el modal; si no se
+   envía duración (o se pide «forever»/0) conserva el comportamiento de
+   siempre: sin caducidad.
 """
 import io
 import json
@@ -259,11 +261,60 @@ class SharedWriteTests(VaultTestCase):
             self.assertIn("error", resp.json(), bad)
         self.assertFalse(SharedNote.objects.exists())
 
-    def test_el_enlace_de_lectura_no_mira_la_duracion(self):
+    def test_el_enlace_de_lectura_puede_no_caducar(self):
+        # 0 (y "forever", ver abajo) significan «sin caducidad» en lectura.
         res = self._share(can_write=False, duration_minutes=0)
         self.assertIsNone(res["expires_at"])
         self.assertIsNone(res["duration_minutes"])
         self.assertIsNone(SharedNote.objects.get(token=res["token"]).expires_at)
+
+    def test_la_lectura_tambien_puede_tener_duracion(self):
+        res = self._share(can_write=False, duration_minutes=90)
+        self.assertAlmostEqual(res["expires_in"], 90 * 60, delta=15)
+        self.assertEqual(res["duration_minutes"], 90)
+        self.assertEqual(res["duration_label"], "1 h 30 min")
+        share = SharedNote.objects.get(token=res["token"])
+        self.assertFalse(share.can_write)
+        self.assertIsNotNone(share.expires_at)
+        # Sigue siendo un enlace de lectura: con él no se puede escribir.
+        anon = self.client_class()
+        self.assertEqual(self._save(res["token"], "no", client=anon).status_code, 404)
+        self.assertEqual(self._disk(), "contenido original")
+        # La duración viaja en el estado, igual que en los enlaces editables.
+        status = self.client.get(
+            "/api/notes/share/status?path=Carpeta/nota.md").json()
+        self.assertEqual(status["duration_minutes"], 90)
+        page = anon.get(f"/s/{res['token']}/")
+        self.assertContains(page, "sólo lectura · caduca en 1 h 30 min")
+
+    def test_la_lectura_acepta_forever_y_la_escritura_no(self):
+        res = self._share(can_write=False, duration_minutes="forever")
+        self.assertIsNone(res["expires_at"])
+        self.assertIsNone(SharedNote.objects.get(token=res["token"]).expires_at)
+        for value in ("forever", 0):
+            bad = self.json_post("/api/notes/share/create", {
+                "path": "Carpeta/otra.md", "can_write": True,
+                "duration_minutes": value,
+            })
+            self.assertEqual(bad.status_code, 400, value)
+        self.assertFalse(SharedNote.objects.filter(path="Carpeta/otra.md").exists())
+
+    def test_apagar_la_escritura_con_duracion_la_mantiene(self):
+        token = self._share(can_write=True, duration_minutes=240)["token"]
+        res = self._share(can_write=False, duration_minutes=60)
+        self.assertEqual(res["token"], token)
+        self.assertFalse(res["can_write"])
+        self.assertEqual(res["duration_minutes"], 60)
+        self.assertAlmostEqual(res["expires_in"], 3600, delta=15)
+
+    def test_la_lectura_caducada_deja_de_servir_la_nota(self):
+        token = self._share(can_write=False, duration_minutes=1)["token"]
+        SharedNote.objects.filter(token=token).update(
+            expires_at=timezone.now() - timedelta(seconds=1))
+        self.assertEqual(self.client_class().get(f"/s/{token}/").status_code, 404)
+        status = self.client.get(
+            "/api/notes/share/status?path=Carpeta/nota.md").json()
+        self.assertFalse(status["shared"])
 
     @override_settings(SHARE_WRITE_MAX_MINUTES=60)
     def test_el_tope_es_configurable_por_instalacion(self):

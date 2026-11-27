@@ -382,21 +382,25 @@
         <span>Permitir editar<small id="share-write-hint">Quien tenga el enlace podrá escribir en la nota, sin cuenta · caduca en 10 min</small></span>
         <span class="share-switch" id="share-write-switch" role="switch" aria-checked="false"></span>
       </button>
-      <!-- La duración sólo aplica al enlace editable (el de lectura no
-           caduca). `notes.js` rellena los límites desde el servidor. -->
-      <div class="share-duration-row" id="share-duration-row" hidden>
-        <label for="share-duration-value">Duración del enlace</label>
+      <!-- La duración aplica a los dos modos: quien comparte en lectura también
+           puede limitarla. «Sin caducidad» se ofrece sólo en lectura; los
+           enlaces con escritura siempre vencen. `notes.js` rellena los límites
+           desde el servidor. -->
+      <div class="share-duration-row" id="share-duration-row">
+        <label for="share-duration-value">Duración del acceso</label>
         <div class="share-duration-controls">
           <input type="number" id="share-duration-value" min="1" max="1440" step="1" value="10" inputmode="numeric" placeholder="10" aria-describedby="share-duration-help share-duration-error">
           <select id="share-duration-unit" aria-label="Unidad de la duración">
             <option value="minutes">minutos</option>
             <option value="hours">horas</option>
+            <option value="forever">sin caducidad</option>
           </select>
         </div>
         <div class="share-duration-presets" aria-label="Duraciones habituales">
           <button type="button" data-minutes="10">10 min</button>
           <button type="button" data-minutes="60">1 h</button>
           <button type="button" data-minutes="240">4 h</button>
+          <button type="button" data-minutes="1440">1 día</button>
         </div>
         <p class="share-duration-help" id="share-duration-help"></p>
         <p class="share-duration-error" id="share-duration-error" role="alert" hidden></p>
