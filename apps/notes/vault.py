@@ -1045,15 +1045,21 @@ def export_zip(base: Path):
 
 def export_files_zip(files):
     """Comprime una lista concreta de archivos. `files` es un iterable de
-    `(Path, arcname)`. Mismo patrón que `export_zip` (fichero temporal, no
-    `BytesIO`) y mismo motivo: no duplicar el contenido en RAM — aquí importa
-    menos por el tamaño (son imágenes, no la bóveda entera) pero mantiene un
-    único sitio con el patrón correcto de `TemporaryFile` + `ZipFile`.
+    `(payload, arcname)`, donde `payload` puede ser una `Path` (se lee del
+    disco tal cual) o `bytes` (contenido ya transformado — p. ej. las
+    imágenes reconvertidas a PNG por `imagesexport.to_png`). Mismo patrón que
+    `export_zip` (fichero temporal, no `BytesIO`) y mismo motivo: no duplicar
+    el contenido en RAM — aquí importa menos por el tamaño (son imágenes, no
+    la bóveda entera) pero mantiene un único sitio con el patrón correcto de
+    `TemporaryFile` + `ZipFile`.
     """
     tmp = tempfile.TemporaryFile()
     with zipfile.ZipFile(tmp, "w", zipfile.ZIP_DEFLATED) as zf:
-        for path, arcname in files:
-            zf.write(path, arcname=arcname)
+        for payload, arcname in files:
+            if isinstance(payload, (bytes, bytearray)):
+                zf.writestr(arcname, payload)
+            else:
+                zf.write(payload, arcname=arcname)
     size = tmp.tell()
     tmp.seek(0)
     return tmp, size

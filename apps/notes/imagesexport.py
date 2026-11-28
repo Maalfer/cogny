@@ -13,6 +13,8 @@ anfitrión cuyo soporte de formato obligue a ir caso por caso, y un único
 formato de salida es más predecible para quien abre el zip — que es
 exactamente lo que se pidió. Pillow decodifica el formato real a partir de
 los bytes, no hace falta fiarse del mimetype que declare el `data:` URI.
+Lo mismo se aplica al `images.zip` de los enlaces compartidos (`to_png`):
+aunque el vault guarde WebP por su optimizador, la descarga sale en PNG.
 """
 import base64
 import io
@@ -34,16 +36,14 @@ class ImagesExportError(Exception):
         self.status = status
 
 
-def _decode_png(data_uri):
-    """Bytes PNG a partir de un `data:` URI, o `None` si no es una imagen
-    decodificable (URI roto, base64 corrupto, bytes que Pillow no reconoce)."""
-    m = _DATA_URI_RE.match(data_uri or "")
-    if not m:
-        return None
-    try:
-        raw = base64.b64decode(m.group(1), validate=False)
-    except Exception:
-        return None
+def to_png(raw):
+    """Bytes PNG a partir de bytes de cualquier imagen que sepa leer Pillow,
+    o `None` si no son una imagen decodificable.
+
+    Es el único sitio donde se decide el formato de salida: tanto el ZIP del
+    editor (imágenes incrustadas como `data:` URI) como el de los enlaces
+    compartidos (adjuntos leídos directamente de la bóveda) pasan por aquí.
+    """
     try:
         im = Image.open(io.BytesIO(raw))
         im.load()
@@ -58,6 +58,19 @@ def _decode_png(data_uri):
     buf = io.BytesIO()
     im.save(buf, format="PNG")
     return buf.getvalue()
+
+
+def _decode_png(data_uri):
+    """Bytes PNG a partir de un `data:` URI, o `None` si no es una imagen
+    decodificable (URI roto, base64 corrupto, bytes que Pillow no reconoce)."""
+    m = _DATA_URI_RE.match(data_uri or "")
+    if not m:
+        return None
+    try:
+        raw = base64.b64decode(m.group(1), validate=False)
+    except Exception:
+        return None
+    return to_png(raw)
 
 
 def extract_images(body_html):

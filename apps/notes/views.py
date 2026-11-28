@@ -1024,7 +1024,7 @@ def shared_note_llms_txt(request, token):
         "real sea: una cadena de pasos cronológica si es un laboratorio o un",
         "writeup, temática si es una nota conceptual):",
         "",
-        "    # <emoji> <Título> — <de dónde viene: DockerLabs / PortSwigger / ...>",
+        "    # <Título> — <de dónde viene: DockerLabs / PortSwigger / ...>",
         "",
         "    > [!info] Objetivo (de la práctica / del laboratorio / de la nota)",
         "    > Un párrafo: qué es esto, qué entorno es, qué hay que conseguir y",
@@ -1045,11 +1045,11 @@ def shared_note_llms_txt(request, token):
         "    ## N. 📋 Resumen          (la última sección, casi siempre)",
         "    Tabla paso/pregunta → respuesta/resultado → por qué, y un",
         "    callout final [!tip] con la idea de fondo más allá de los pasos",
-        "    (\"la vista de pájaro\"): qué es lo que de verdad hay que entender.",
+        "    (\"Conclusiones / Resumen\"): qué es lo que de verdad hay que entender.",
         "",
-        "    El emoji del título y de cada sección es libre pero relevante al",
+        "    Los emojis de las secciones (##) son libres pero relevantes al",
         "    tema (💉 inyección, 📧 phishing, 🔌 API, ⏱️ condición de carrera...),",
-        "    nunca decorativo porque sí.",
+        "    nunca decorativo porque sí. El título de la nota (#) NO lleva emoji.",
         "",
         "Callouts: úsalos para TODA explicación de un concepto, no sólo para",
         "narrar pasos — es lo que separa un \"log de lo que hice\" de una nota",
@@ -1092,7 +1092,7 @@ def shared_note_llms_txt(request, token):
         "    precisión que no tienes.",
         "",
         "Antes de hacer el POST final a `.../note`, repasa: ¿sigue estando",
-        "cada `![[...]]` original? ¿el título lleva emoji + procedencia?",
+        "cada `![[...]]` original? ¿el título lleva procedencia?",
         "¿hay un `[!info]` de objetivo? ¿cada concepto no obvio tiene su",
         "`[!tip]`? ¿termina en un resumen? Si todo eso es sí, está lista.",
         "",
@@ -1230,7 +1230,7 @@ def shared_note_asset(request, token):
 
 @require_GET
 def shared_note_images_zip(request, token):
-    """Todas las imágenes de la nota de este enlace, en un único `.zip`.
+    """Todas las imágenes de la nota de este enlace, en un único `.zip` de PNG.
 
     Disponible tanto en enlaces de sólo lectura como editables: a diferencia
     del API de más abajo (`shared_note_note`/`shared_note_assets`, que exige
@@ -1238,6 +1238,13 @@ def shared_note_images_zip(request, token):
     enseñe ya una por una en la página — es sólo una forma más cómoda de
     bajárselas todas juntas de una vez. Mismas comprobaciones que
     `shared_note_view`: enlace vivo y nota que sigue existiendo.
+
+    El optimizador de la bóveda guarda casi todos los adjuntos como WebP, así
+    que se reconvierte cada uno con `imagesexport.to_png` — el mismo helper
+    que usa el menú "Exportar imágenes (.zip)" del editor. Así el zip da igual
+    por dónde se pida: siempre contiene `.png`. Si Pillow no sabe leer algún
+    adjunto (p. ej. HEIC sin plugin), se conserva tal cual con su extensión
+    antes que perder la imagen.
     """
     share = SharedNote.objects.alive().filter(token=token).first()
     if not share:
@@ -1250,20 +1257,23 @@ def shared_note_images_zip(request, token):
     candidates = _attachment_candidates(attachments_dir)
     seen_paths = set()
     used_names = set()
-    files = []
+    files = []   # (bytes del adjunto, nombre dentro del zip)
     for ref in vault.extract_asset_refs(content):
         hit = _resolve_asset_ref(root, ref, share.path, owners, candidates)
         if not hit or hit.suffix.lower() not in vault.IMAGE_EXTS or hit in seen_paths:
             continue
         seen_paths.add(hit)
-        name = hit.name
+        raw = hit.read_bytes()
+        png = imagesexport.to_png(raw)
+        suffix = ".png" if png is not None else hit.suffix
+        name = hit.stem + suffix
         if name in used_names:
             n = 2
-            while f"{hit.stem} ({n}){hit.suffix}" in used_names:
+            while f"{hit.stem} ({n}){suffix}" in used_names:
                 n += 1
-            name = f"{hit.stem} ({n}){hit.suffix}"
+            name = f"{hit.stem} ({n}){suffix}"
         used_names.add(name)
-        files.append((hit, name))
+        files.append((png if png is not None else raw, name))
     if not files:
         raise Http404
 
