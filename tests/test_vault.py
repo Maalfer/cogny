@@ -160,7 +160,31 @@ class StatsTests(VaultTestCase):
         self.assertEqual(stats["total_bytes"], 15)
 
 
+class CacheWarmTests(VaultTestCase):
+    """Cachés en proceso: sólo sirven si se invalidan cuando cambia el disco."""
+
+    def test_el_dueno_de_un_adjunto_se_actualiza_tras_reescribir(self):
+        root = vault.root()
+        attachments = root / vault.ATTACHMENTS_DIR
+        attachments.mkdir()
+        image = attachments / "foto.png"
+        vault._record_attachment_owner(attachments, image.name, "nota.md")
+        self.assertEqual(vault.attachment_owner(root, image), "nota.md")
+        vault._record_attachment_owner(attachments, image.name, "otra.md")
+        self.assertEqual(vault.attachment_owner(root, image), "otra.md")
+
+
 class ExportImportTests(VaultTestCase):
+    def test_el_export_no_recomprime_imagenes_ya_comprimidas(self):
+        root = vault.root()
+        self.write_note("nota.md", "texto que sí se comprime")
+        (root / "foto.webp").write_bytes(b"RIFF\x00\x00\x00\x00WEBP")
+        tmp, _ = vault.export_zip(root)
+        with zipfile.ZipFile(tmp) as zf:
+            compression = {i.filename: i.compress_type for i in zf.infolist()}
+        self.assertEqual(compression["foto.webp"], zipfile.ZIP_STORED)
+        self.assertEqual(compression["nota.md"], zipfile.ZIP_DEFLATED)
+
     def test_el_export_lleva_las_notas_y_salta_lo_oculto(self):
         root = vault.root()
         self.write_note("Carpeta/nota.md", "contenido")

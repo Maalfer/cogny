@@ -10,6 +10,7 @@ Lo que se comprueba aquí, por orden de importancia:
 """
 from unittest import mock
 
+from django.core.cache import cache
 from django.db import IntegrityError, transaction
 
 from apps.accounts.models import User
@@ -275,6 +276,23 @@ class PublicVaultLoadTests(VaultTestCase):
         again = self.client.get(API + "/tree", HTTP_IF_NONE_MATCH=first["ETag"])
         self.assertEqual(again.status_code, 304)
         self.assertEqual(again.content, b"")
+
+    def test_el_etag_cambia_cuando_el_arbol_se_reconstruye(self):
+        """Un 304 eterno dejaba a los lectores con el árbol anterior.
+
+        Se fuerza la caducidad de la caché y se añade una nota: con la vieja
+        huella (sólo `.private.json`) el cliente seguiría recibiendo un 304;
+        ahora la huella se calcula sobre los bytes servidos.
+        """
+        old_etag = self.client.get(API + "/tree")["ETag"]
+        cache.delete(views.tree_key(views._private_stamp(self.vault_dir)))
+        self.write_note("Linux/Nueva.md", "nota nueva")
+        resp = self.client.get(API + "/tree", HTTP_IF_NONE_MATCH=old_etag)
+        self.assertEqual(resp.status_code, 200)
+        self.assertNotEqual(resp["ETag"], old_etag)
+        linux = next(n for n in resp.json()["tree"] if n["name"] == "Linux")
+        names = [n["name"] for n in linux["children"]]
+        self.assertIn("Nueva", names)
 
     def test_las_notas_mandan_etag_y_304(self):
         first = self.client.get(API + "/note?path=Linux/Permisos.md")

@@ -9,7 +9,8 @@ bóveda pública.
 
 - `apps/core` — helpers y middleware compartidos (`GlobalContextMiddleware`,
   `UploadCorsMiddleware`), utilidades HTTP comunes (`apps/core/api.py`:
-  `error_response`, `json_body`, coerción de tipos del body JSON).
+  `error_response`, `json_body`, coerción de tipos del body JSON —incluido
+  `as_bool`, que evita que `"false"` cuente como `True`—).
 - `apps/accounts` — login, perfil, ajustes, avatar, tema y roles. Reglas de
   cuenta en `apps/accounts/services.py`; permisos por rol en
   `apps/accounts/permissions.py` (`require_write`, `require_owner` — la

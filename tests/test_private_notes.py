@@ -84,6 +84,15 @@ class PrivateNoteVisibilityTests(VaultTestCase):
         self.assertEqual(sorted(public_names), ["Publica", "Secreta"])
         self.assertEqual(self.client.get(API + "/note?path=Linux/Secreta.md").status_code, 200)
 
+    def test_la_cadena_false_no_marca_la_nota_como_privada(self):
+        """`bool("false")` es True en Python; aquí sólo cuenta un booleano."""
+        resp = self._set_private("Linux/Publica.md", "false")
+        self.assertEqual(resp.status_code, 200)
+        self.assertFalse(resp.json()["private"])
+        public_tree = self.client.get(API + "/tree").json()["tree"]
+        linux = next(n for n in public_tree if n["name"] == "Linux")
+        self.assertIn("Publica", [n["name"] for n in linux["children"]])
+
     def test_solo_el_propietario_puede_marcarla(self):
         editor = self.make_user(username="editora", role=User.ROLE_EDITOR)
         self.client.force_login(editor)

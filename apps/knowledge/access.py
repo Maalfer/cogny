@@ -108,11 +108,6 @@ def set_grant(response, cfg: PublicVault, kind: str, master_token=None):
     return response
 
 
-def clear_grant(response):
-    response.delete_cookie(COOKIE_NAME)
-    return response
-
-
 # ── Puerta ───────────────────────────────────────────────────────────────────
 
 class Denied(Exception):

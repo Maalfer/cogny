@@ -5,6 +5,7 @@ JSON—. Todo lo que toca el disco está en `vault.py` y la exportación a PDF e
 `pdf.py`.
 """
 import json
+import logging
 import re
 import secrets
 import shutil
@@ -23,11 +24,13 @@ from django.views.decorators.csrf import csrf_exempt, ensure_csrf_cookie
 from django.views.decorators.http import require_GET, require_POST
 
 from apps.accounts.permissions import require_owner, require_write
-from apps.core.api import as_int, as_text, error_response as _err, json_body
+from apps.core.api import as_bool, as_int, as_text, error_response as _err, json_body
 
 from . import imagesexport, pdf, sharing, themes, vault, worddoc
 from .models import PdfTheme, PdfThemeImage, SharedNote
 from .vault import VaultError
+
+logger = logging.getLogger(__name__)
 
 
 def _resolve(root: Path, rel):
@@ -135,6 +138,10 @@ def rename(request):
         return err
     if not src.exists():
         return _err("No existe", 404)
+    try:
+        vault.reject_attachments_root(root, src, "renombrar")
+    except VaultError as exc:
+        return _err(str(exc), exc.status)
     if src.is_file() and src.suffix.lower() == ".md" and not new_name.endswith(".md"):
         new_name += ".md"
     dst = src.parent / new_name
@@ -177,7 +184,7 @@ def set_private(request):
         # que hace el interruptor de "Bóveda pública" en Ajustes — y encima
         # dejaría una marca con ruta vacía que no se ve en ningún sitio.
         return _err("Para ocultar la bóveda entera, desactívala en Ajustes")
-    private = bool(request.data.get("private"))
+    private = as_bool(request.data.get("private"))
     rel = vault.rel_of(root, target)
     vault.set_private(root, rel, private)
     return JsonResponse({"success": True, "path": rel, "private": private,
@@ -261,6 +268,10 @@ def delete(request):
         return err
     if not target.exists() or target == root:
         return _err("No existe", 404)
+    try:
+        vault.reject_attachments_root(root, target, "borrar")
+    except VaultError as exc:
+        return _err(str(exc), exc.status)
     parent, name = target.parent, target.name
     rel_path, was_dir = vault.rel_of(root, target), target.is_dir()
     if was_dir:
@@ -398,15 +409,13 @@ def notes_pdf(request):
         if theme is None:
             return _err("El tema ya no existe", 404)
     try:
-        pdf_bytes = pdf.render(body_html, dark=bool(request.data.get("dark")),
+        pdf_bytes = pdf.render(body_html, dark=as_bool(request.data.get("dark")),
                                theme=theme, title=display_title,
-                               landscape=bool(request.data.get("landscape")))
+                               landscape=as_bool(request.data.get("landscape")))
     except pdf.PdfError as exc:
         return _err(str(exc), exc.status)
     except Exception:
-        import traceback as _tb
-        with open("/tmp/pdf_export_traceback.log", "w") as _f:
-            _tb.print_exc(file=_f)
+        logger.exception("Fallo inesperado al exportar una nota a PDF")
         raise
     resp = HttpResponse(pdf_bytes, content_type="application/pdf")
     resp["Content-Disposition"] = f'attachment; filename="{filename}.pdf"'
@@ -592,7 +601,7 @@ def theme_preview(request):
         pdf_bytes = pdf.render(themes.SAMPLE_NOTE_HTML,
                                theme=theme, theme_html=html,
                                title="Nota de muestra",
-                               landscape=bool(request.data.get("landscape")))
+                               landscape=as_bool(request.data.get("landscape")))
     except pdf.PdfError as exc:
         return _err(str(exc), exc.status)
     resp = HttpResponse(pdf_bytes, content_type="application/pdf")
@@ -656,7 +665,7 @@ def share_create(request):
     if not target.exists() or target.suffix.lower() != ".md":
         return _err("Nota no encontrada", 404)
 
-    can_write = bool(request.data.get("can_write"))
+    can_write = as_bool(request.data.get("can_write"))
     raw_duration = request.data.get("duration_minutes")
     if not can_write and raw_duration is None:
         # Compatibilidad: compartir en lectura sin tocar el campo sigue dando
@@ -685,9 +694,14 @@ def share_create(request):
 
 
 @login_required
+@require_write
 @require_GET
 def share_status(request):
     """Estado actual del enlace público de una nota (o `shared: false`).
+
+    El token viaja en la respuesta, así que hace falta el mismo permiso que
+    para crear o listar enlaces: un lector no debe poder enterarse de la
+    credencial que abre una nota sin autenticar.
 
     `limits` viaja siempre, aunque no haya enlace, para que el modal pueda
     pintar el campo de duración con los valores de esta instalación antes de
@@ -1296,7 +1310,7 @@ def shared_note_images_zip(request, token):
 # inexistente: 404. Un enlace que no puede escribir no debe enterarse de que
 # el API existe (mismo criterio que `shared_note_save`).
 
-def _shared_api_target(request, token):
+def _shared_api_target(token):
     """Enlace editable vivo → `(root, target)` de su nota, o 404."""
     share = SharedNote.objects.alive().filter(token=token, can_write=True).first()
     if not share:
@@ -1312,7 +1326,7 @@ def shared_note_note(request, token):
     bóveda ni de tocar otra (el token ya dice qué nota es)."""
     if request.method not in ("GET", "POST"):
         return _err("Método no permitido (usa GET o POST)", 405)
-    root, target, share = _shared_api_target(request, token)
+    root, target, share = _shared_api_target(token)
 
     if request.method == "GET":
         return JsonResponse({
@@ -1346,7 +1360,7 @@ def shared_note_assets(request, token):
     que usa el enlace público en `_resolve_asset_ref`."""
     if request.method not in ("GET", "POST"):
         return _err("Método no permitido (usa GET o POST)", 405)
-    root, target, share = _shared_api_target(request, token)
+    root, target, share = _shared_api_target(token)
 
     if request.method == "POST":
         f = request.FILES.get("file")
@@ -1389,7 +1403,7 @@ def shared_note_asset_detail(request, token, name):
     POST a `shared_note_note`."""
     if request.method not in ("GET", "DELETE"):
         return _err("Método no permitido (usa GET o DELETE)", 405)
-    root, _target, share = _shared_api_target(request, token)
+    root, _target, share = _shared_api_target(token)
     attachments_dir = root / vault.ATTACHMENTS_DIR
     try:
         asset_path = vault.safe_path(attachments_dir, name)

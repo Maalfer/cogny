@@ -714,7 +714,7 @@ def render(body_html: str, dark: bool = False, theme=None, title: str = "",
     """
     doc = _document(body_html, dark, theme, title, landscape, theme_html)
 
-    workdir = tempfile.mkdtemp(prefix="notepdf_")
+    workdir = tempfile.mkdtemp(prefix="notepdf_", dir=_pdf_workdir())
     guard, guard_port = _start_egress_guard()
     try:
         in_html = os.path.join(workdir, "in.html")

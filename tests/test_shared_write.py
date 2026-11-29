@@ -29,6 +29,7 @@ from datetime import timedelta
 from django.test import override_settings
 from django.utils import timezone
 
+from apps.accounts.models import User
 from apps.notes.models import SharedNote
 
 from .base import VaultTestCase
@@ -56,6 +57,23 @@ class SharedWriteTests(VaultTestCase):
         return (self.vault_dir / rel).read_text(encoding="utf-8")
 
     # ── 1. Sólo lectura ──
+
+    def test_un_lector_no_puede_consultar_el_token_de_un_enlace(self):
+        """`share_status` devuelve la credencial: no basta con tener sesión."""
+        token = self._share()["token"]
+        viewer = self.make_user("lector", role=User.ROLE_VIEWER)
+        self.client.force_login(viewer)
+        resp = self.client.get("/api/notes/share/status?path=Carpeta/nota.md")
+        self.assertEqual(resp.status_code, 403)
+        self.assertNotIn(token, resp.content.decode())
+
+    def test_la_cadena_true_no_crea_un_enlace_editable(self):
+        """`bool("true")` es True en Python; el JSON debe traer un booleano."""
+        res = self.json_post("/api/notes/share/create", {
+            "path": "Carpeta/nota.md", "can_write": "true"})
+        self.assertEqual(res.status_code, 200)
+        self.assertFalse(res.json()["can_write"])
+        self.assertEqual(self._save(res.json()["token"], "no").status_code, 404)
 
     def test_sin_permiso_de_escritura_el_guardado_no_existe(self):
         token = self._share()["token"]

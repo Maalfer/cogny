@@ -342,6 +342,15 @@ function postProcess(container, depth, opts){
   if(depth<3) container.querySelectorAll('.internal-embed').forEach(el=>resolveEmbed(el, depth));
   // Mermaid (lazy)
   if(hasMermaid) renderMermaid(container);
+  // Las primeras imágenes se cargan enseguida; el resto se diferencia hasta que
+  // entran en pantalla. Sin esto, una nota con 50 capturas descargaba y
+  // decodificaba las 50 al abrirla, con el consiguiente salto del texto.
+  if(!opts.noLazy){
+    let seen=0;
+    container.querySelectorAll('img').forEach(img=>{
+      if(seen++>1 && img.loading!=='eager'){ img.loading='lazy'; img.decoding='async'; }
+    });
+  }
 }
 
 // Extrae solo una sección (encabezado) de una nota, como hace Obsidian con
@@ -365,6 +374,23 @@ function extractSection(md, heading){
   }
   return lines.slice(start, end).join('\n');
 }
+// Las notas incrustadas (![[nota]]) se releían y re-renderizaban en cada apertura
+// o cada edición del bloque. Cacheamos la petición (promesa, para deduplicar
+// varias inserciones de la misma nota) mientras no se guarde esa nota.
+const EMBED_FETCH_CACHE=new Map();
+const EMBED_CACHE_MAX=40;
+function cachedNoteContent(path){
+  let pending=EMBED_FETCH_CACHE.get(path);
+  if(!pending){
+    pending=fetch('/api/notes/file?path='+encodeURIComponent(path))
+      .then(r=>r.json()).then(res=>res.content||'');
+    pending.catch(()=>EMBED_FETCH_CACHE.delete(path));
+    if(EMBED_FETCH_CACHE.size>=EMBED_CACHE_MAX)
+      EMBED_FETCH_CACHE.delete(EMBED_FETCH_CACHE.keys().next().value);
+    EMBED_FETCH_CACHE.set(path,pending);
+  }
+  return pending;
+}
 function resolveEmbed(el, depth){
   const raw=el.dataset.target||'';
   const [namePart, extra]=raw.split('|');
@@ -386,9 +412,9 @@ function resolveEmbed(el, depth){
     const titleTxt = section ? `${f.name} › ${section.replace(/^\^/,'')}` : f.name;
     el.innerHTML=`<div class="embed-title" data-open="${esc(f.path)}">▣ ${esc(titleTxt)}</div><div class="embed-body">Cargando…</div>`;
     el.querySelector('.embed-title').onclick=()=>openNote(f.path);
-    fetch('/api/notes/file?path='+encodeURIComponent(f.path)).then(r=>r.json()).then(res=>{
+    cachedNoteContent(f.path).then(content=>{
       const bodyEl=el.querySelector('.embed-body'); if(!bodyEl)return;
-      const md = section && !section.startsWith('^') ? extractSection(res.content||'', section) : (res.content||'');
+      const md = section && !section.startsWith('^') ? extractSection(content||'', section) : (content||'');
       bodyEl.innerHTML=renderMarkdown(md); postProcess(bodyEl, depth+1);
     }).catch(()=>{}); return;
   }
@@ -704,6 +730,7 @@ function hlTerms(text, terms){ let h=esc(text);
   terms.forEach(t=>{ if(!t) return; const re=new RegExp('('+t.replace(/[.*+?^${}()|[\]\\]/g,'\\$&')+')','ig'); h=h.replace(re,'<mark>$1</mark>'); });
   return h; }
 let searchSeq=0;
+let searchAbort=null;
 // Coincidencias por NOMBRE/ruta (instantáneo, cliente) + por CONTENIDO (servidor, async).
 function renderSearchResults(tree, q){
   const terms=q.split(/\s+/).filter(Boolean);
@@ -723,9 +750,15 @@ function renderSearchResults(tree, q){
 }
 async function searchContent(q, namePaths){
   const seq=++searchSeq;
+  // El `seq` ya descartaba la respuesta vieja, pero el servidor seguía
+  // buscando en las 1400 notas por cada tecla. Cortar la request anterior
+  // evita ese trabajo duplicado (y que dos respuestas lleguen a la vez).
+  if(searchAbort) searchAbort.abort();
+  searchAbort=new AbortController();
+  const signal=searchAbort.signal;
   const terms=q.split(/\s+/).filter(Boolean);
   let data=null;
-  try{ data=await fetch('/api/notes/search?q='+encodeURIComponent(q)).then(r=>r.json()); }catch(e){}
+  try{ data=await fetch('/api/notes/search?q='+encodeURIComponent(q),{signal}).then(r=>r.json()); }catch(e){}
   if(seq!==searchSeq) return;                       // ignora respuestas obsoletas
   const wrap=$('content-results'); if(!wrap) return;
   const extra=((data&&data.results)||[]).filter(r=>!namePaths.has(r.path));
@@ -964,7 +997,7 @@ async function prepareExportHtml(it, opts){
   opts = opts || {};
   if(!current || current.path!==it.path){ await openNote(it.path); await new Promise(r=>setTimeout(r,150)); }
   const pp=$('print-pane');
-  pp.innerHTML=renderMarkdown(editorText()); postProcess(pp,0);
+  pp.innerHTML=renderMarkdown(editorText()); postProcess(pp,0,{noLazy:true});
   await new Promise(r=>setTimeout(r,250));   // deja que rendericen KaTeX / imágenes
   // Las imágenes del vault se sirven con sesión y el Chromium que IMPRIME no la
   // tiene (corre sin cookies y con `script-src 'none'` en el propio documento,
@@ -1116,10 +1149,14 @@ function markWideBlocks(pane){
     block.parentNode.insertBefore(wrap, block);
     wrap.appendChild(block);
   };
-  Array.from(pane.children).forEach(block=>{
+  // Dos pasadas: primero MEDIR todos los bloques y después envolverlos. Intercalar
+  // inserciones del <div class="pdf-wide"> con `getBoundingClientRect()` obligaba
+  // a Chromium a recalcular el layout en cada bloque (notas largas = cientos de ms).
+  const measured = Array.from(pane.children).filter(block=>{
     const candidates = [block, ...block.querySelectorAll('img,pre,table,svg,.katex-display')];
-    if(candidates.some(needsWidth)) mark(block);
+    return candidates.some(needsWidth);
   });
+  measured.forEach(mark);
   // Chromium no reparte bien un tramo de dos columnas MUY corto metido entre
   // dos bloques que ya ocupan todo el ancho: en vez de ensanchar el segundo
   // bloque, lo encoge a una columna como si no llevara `pdf-wide` (comprobado
@@ -1481,7 +1518,8 @@ async function saveNow(){
   if(!current||!dirty) return; clearTimeout(saveTimer);
   const content=editorText().replace(/\n+$/, ''); current.content=content; dirty=false; setStatus('Guardando…',false);
   const res=await api('/api/notes/save',{path:current.path, content});
-  if(res.success) setStatus('Guardado', true); else { setStatus('Error al guardar',false); dirty=true; }
+  if(res.success){ EMBED_FETCH_CACHE.delete(current.path); setStatus('Guardado', true); }
+  else { setStatus('Error al guardar',false); dirty=true; }
 }
 
 /* ════════════ Modo lectura / edición ════════════ */
@@ -2986,12 +3024,10 @@ const FMT_ACTIONS={
 })();
 
 /* ════════════ Export / Import ════════════ */
-$('btn-export').addEventListener('click', ()=>{ if(dirty) saveNow(); window.location='/api/notes/export'; });
 let importFile=null;
 function openImport(){ if(!guardWrite()) return; importFile=null; $('import-fname').style.display='none'; $('import-go').disabled=true;
   $('import-file').value=''; $('import-modal').classList.add('show'); }
 function closeImport(){ $('import-modal').classList.remove('show'); }
-$('btn-import').addEventListener('click', openImport);
 $('import-cancel').addEventListener('click', closeImport);
 $('import-drop').addEventListener('click', ()=>$('import-file').click());
 $('import-file').addEventListener('change', e=>{ if(e.target.files.length) setImportFile(e.target.files[0]); });

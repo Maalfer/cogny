@@ -105,7 +105,10 @@ CACHES = {
     "default": {
         "BACKEND": "django.core.cache.backends.filebased.FileBasedCache",
         "LOCATION": os.environ.get("CACHE_DIR", str(BASE_DIR.parent / "data" / "cache")),
-        "OPTIONS": {"MAX_ENTRIES": 500},
+        # El árbol público son cientos de kB y se cachea con TTL corto: con
+        # 500 entradas, una oleada de búsquedas podía provocar una purga al azar
+        # y dejar a todos recorriendo el disco a la vez. Culling menos agresivo.
+        "OPTIONS": {"MAX_ENTRIES": 2000, "CULL_FREQUENCY": 10},
     }
 }
 
@@ -135,7 +138,8 @@ USE_TZ = True
 STATIC_URL = "/static/"
 STATICFILES_DIRS = [BASE_DIR / "static"]
 STATIC_ROOT = Path(os.environ.get("STATIC_ROOT", BASE_DIR / "static_collected"))
-STATICFILES_STORAGE = "whitenoise.storage.CompressedManifestStaticFilesStorage"
+# Django 6.1 ya no lee STATICFILES_STORAGE: el cache-busting lo hace ASSET_VERSION
+# en la query de los <link>/<script>, y nginx sirve /static/ directamente.
 
 DEFAULT_AUTO_FIELD = "django.db.models.BigAutoField"
 

@@ -53,6 +53,19 @@ class NotesCrudTests(VaultTestCase):
         resp = self.json_post("/api/notes/move", {"path": "nueva.md", "target": "Destino"})
         self.assertEqual(resp.json()["path"], "Destino/nueva.md")
 
+    def test_la_carpeta_adjuntos_de_la_raiz_no_se_toca(self):
+        """Moverla, renombrarla o borrarla rompería las subidas y `.owners.json`."""
+        (self.vault_dir / "Adjuntos").mkdir()
+        (self.vault_dir / "Adjuntos" / "imagen.png").write_bytes(b"png")
+        for url, payload in (
+            ("/api/notes/move", {"path": "Adjuntos", "target": ""}),
+            ("/api/notes/rename", {"path": "Adjuntos", "name": "Imagenes"}),
+            ("/api/notes/delete", {"path": "Adjuntos"}),
+        ):
+            with self.subTest(url=url):
+                self.assertEqual(self.json_post(url, payload).status_code, 400)
+                self.assertTrue((self.vault_dir / "Adjuntos" / "imagen.png").exists())
+
     def test_no_se_puede_salir_de_la_boveda(self):
         resp = self.json_post("/api/notes/save", {"path": "../fuera.md", "content": "x"})
         self.assertEqual(resp.status_code, 400)

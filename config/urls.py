@@ -35,7 +35,7 @@ urlpatterns = [
     # enlace sepa usarlo sin leer el código fuente (convención `llms.txt`).
     path("s/<str:token>/llms.txt", notes_views.shared_note_llms_txt, name="shared_note_llms_txt"),
 
-    # Bóveda pública de sólo lectura (sin login; filtrada por dominio de origen).
+    # Bóveda pública de sólo lectura (sin login; entrada por enlace maestro).
     path("", include("apps.knowledge.urls")),
 
     # APIs JSON internas (sesión + CSRF) — las consume el frontend.

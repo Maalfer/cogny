@@ -12,12 +12,17 @@ Dos capas bien separadas:
 El contenido sale de `apps.notes.vault`, el mismo módulo que usa la web con
 sesión: una sola implementación de las reglas del sistema de ficheros.
 """
+import contextlib
+import fcntl
+import hashlib
 import json
 import mimetypes
 import threading
 import time
+from pathlib import Path
 from urllib.parse import quote
 
+from django.conf import settings
 from django.contrib.auth.decorators import login_required
 from django.core.cache import cache
 from django.http import Http404, HttpResponse, JsonResponse
@@ -25,7 +30,7 @@ from django.shortcuts import redirect, render
 from django.views.decorators.http import require_GET, require_POST
 
 from apps.accounts.permissions import require_owner
-from apps.core.api import as_int, as_text, error_response as _err, json_body
+from apps.core.api import as_bool, as_int, as_text, error_response as _err, json_body
 from apps.notes import vault
 from apps.notes.vault import VaultError
 
@@ -151,18 +156,49 @@ def _get_note_index(root):
         return notes
 
 
+@contextlib.contextmanager
+def _tree_build_lock():
+    """Cerrojo de hilo y, si se puede, también de proceso.
+
+    El fichero de `flock` vive junto a la caché compartida. Si otro usuario lo
+    creó con permisos distintos (por ejemplo, los tests corridos como root),
+    no se puede abrir: en ese caso seguimos sólo con el cerrojo de hilos, que
+    ya evita la mayor parte del trabajo duplicado, pero sin tumbar la página.
+    """
+    with _tree_lock:
+        fp = None
+        try:
+            location = Path(settings.CACHES["default"]["LOCATION"])
+            location.mkdir(parents=True, exist_ok=True)
+            fp = (location / ".tree-build.lock").open("a+b")
+            fcntl.flock(fp, fcntl.LOCK_EX)
+        except OSError:
+            if fp is not None:
+                fp.close()
+            fp = None
+        try:
+            yield
+        finally:
+            if fp is not None:
+                try:
+                    fcntl.flock(fp, fcntl.LOCK_UN)
+                finally:
+                    fp.close()
+
+
 def _cached_tree(root, stamp: int) -> bytes:
-    """Árbol serializado, construido como máximo una vez por worker.
+    """Árbol serializado, construido como máximo una vez por la bóveda.
 
     Sin el cerrojo, en un arranque en frío los cuatro hilos del worker veían
     la caché vacía y los cuatro recorrían la bóveda: 30 alumnos llegando a la
-    vez tardaban 6 s en vez de 1 s. El segundo `get` dentro del cerrojo es el
-    que evita que los hilos que esperaban repitan el trabajo.
+    vez tardaban 6 s en vez de 1 s. El segundo `get` dentro del cerrojo evita
+    que quien esperaba repita el trabajo; el `flock` hace lo mismo entre los
+    dos workers de gunicorn, que no comparten el cerrojo de hilos.
     """
     key = tree_key(stamp)
     payload = cache.get(key)
     if payload is None:
-        with _tree_lock:
+        with _tree_build_lock():
             payload = cache.get(key)
             if payload is None:
                 payload = json.dumps(_public_index(root), ensure_ascii=False,
@@ -176,15 +212,18 @@ def _cached_tree(root, stamp: int) -> bytes:
 def api_tree(request):
     root = vault.root()
     stamp = _private_stamp(root)
-    etag = f'"{stamp}"'
+    payload = _cached_tree(root, stamp)
+    # La huella se calcula sobre los bytes que se van a servir, no sólo sobre
+    # `.private.json`: antes, al crear o editar notas, el ETag seguía igual y el
+    # lector recibía un 304 eterno aunque la caché ya tuviera el árbol nuevo.
+    etag = f'"{hashlib.blake2s(payload, digest_size=8).hexdigest()}"'
     if request.META.get("HTTP_IF_NONE_MATCH") == etag:
         resp = HttpResponse(status=304)
     else:
-        resp = HttpResponse(_cached_tree(root, stamp),
-                            content_type="application/json; charset=utf-8")
+        resp = HttpResponse(payload, content_type="application/json; charset=utf-8")
     # Ya serializado: ni se recorre el disco ni se vuelve a convertir a JSON en
-    # cada alumno que abre el lector. El ETag evita reenviar los ~775 KB cuando
-    # el árbol no ha cambiado (la huella de privacidad cambia si lo hace).
+    # cada alumno que abre el lector. El ETag evita reenviar los ~775 KB mientras
+    # el árbol cacheado no cambia (como máximo, TREE_TTL segundos).
     resp["Cache-Control"] = "private, max-age=60"
     resp["ETag"] = etag
     return resp
@@ -341,7 +380,7 @@ def config_save(request):
     cfg = PublicVault.get()
 
     if "enabled" in request.data:
-        cfg.enabled = bool(request.data.get("enabled"))
+        cfg.enabled = as_bool(request.data.get("enabled"))
 
     if "grant_days" in request.data:
         days = as_int(request.data.get("grant_days"))

@@ -1,6 +1,8 @@
 /* cogny Service Worker (app-shell precaching + stale-while-revalidate) */
-const CACHE = 'cogny-v7';
 const AV = '__ASSET_VERSION__'; // inyectado por Django service_worker view
+// La versión entra en el nombre: al subir ASSET_VERSION se descarta la caché
+// antigua en `activate` en vez de acumular copias de todos los deploys.
+const CACHE = 'cogny-' + AV;
 
 // App shell: activos críticos precacheados en install.
 // URLs versionadas → inmutables; la app arranca sin red en visitas siguientes.
@@ -59,6 +61,10 @@ self.addEventListener('fetch', e => {
   // respuesta cacheada aunque el POST de guardar sí llegara al servidor —
   // los cambios se guardaban de verdad pero la UI seguía enseñando lo viejo.
   if (url.pathname.includes('/api/')) return;
+  // Los enlaces compartidos (`/s/<token>/note`, `/assets`, `/images.zip`) son
+  // datos que el dueño puede editar o revocar: cache-first los dejaría pegados
+  // para siempre, igual que pasaba con /api/.
+  if (url.pathname.startsWith('/s/')) return;
 
   const isHtml = e.request.headers.get('Accept')?.includes('text/html');
 

@@ -25,7 +25,7 @@
     #btn-side-handle svg{display:block !important;pointer-events:none !important}
     #btn-side-handle .vault-side-handle-chev{width:13px !important;height:13px !important;opacity:.9 !important}
   }
-  body:has(.modal-back.show) #btn-side-handle{display:none !important}
+  /* La regla de ocultar el tirador con modales abiertos vive en notes.css. */
 </style>
 {% endblock %}
 
@@ -80,9 +80,6 @@
           </button>
         </div>
       </div>
-      <!-- Botones fantasma: mantienen los event listeners del JS sin ser visibles -->
-      <button id="btn-export" style="display:none"></button>
-      <button id="btn-import" style="display:none"></button>
     </div>
     <!-- Botones "Nota"/"Carpeta" eliminados (2026-09-07): la creación se hace
          desde el menú contextual del árbol (clic derecho). -->
@@ -226,7 +223,7 @@
 {% block body_end %}
 <div class="ctx-menu" id="ctx-menu"></div>
 <div id="print-pane" class="markdown-body"></div>
-<div id="img-lightbox" class="img-lightbox" aria-hidden="true"><button class="lightbox-close" aria-label="Cerrar imagen" onclick="closeLightbox()">&#215;</button><img alt=""></div>
+<div id="img-lightbox" class="img-lightbox" aria-hidden="true"><button class="lightbox-close" aria-label="Cerrar imagen">&#215;</button><img alt=""></div>
 
 <input type="file" id="import-file" accept=".zip,.md,application/zip,application/x-zip-compressed,application/octet-stream,text/markdown" style="display:none">
 <input type="file" id="asset-file" accept="image/*" multiple style="display:none">

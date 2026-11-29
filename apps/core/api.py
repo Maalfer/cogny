@@ -56,6 +56,16 @@ def as_text(value, default: str = "") -> str:
     return value if isinstance(value, str) else default
 
 
+def as_bool(value, default: bool = False) -> bool:
+    """Sólo un booleano JSON cuenta; cualquier otra cosa toma `default`.
+
+    `bool("false")` es `True` en Python: sin esto, un cliente que mande el
+    texto "false" marcaría una nota como privada o crearía un enlace
+    editable. El valor por defecto siempre es el más restrictivo.
+    """
+    return value if isinstance(value, bool) else default
+
+
 def as_optional_text(value, default):
     """El valor tal cual vino (recortado si es texto), o `default` si no vino.
 

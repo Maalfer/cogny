@@ -164,6 +164,17 @@ def rel_of(base: Path, p: Path) -> str:
     return p.resolve().relative_to(base).as_posix()
 
 
+def _rel_of_walk(base: Path, p: Path) -> str:
+    """`rel_of` para rutas que ya sabemos que vienen de recorrer `base`.
+
+    `resolve()` cuesta una llamada al sistema por fichero y el árbol de la
+    bóveda tiene ~13.500 entradas: era casi la mitad del tiempo de construcción.
+    Si la entrada es un symlink sí hay que resolverla (para no publicar una
+    ruta que apunta fuera), pero en el resto la ruta léxica ya es la correcta.
+    """
+    return rel_of(base, p) if p.is_symlink() else p.relative_to(base).as_posix()
+
+
 def free_path(directory: Path, stem: str, suffix: str) -> Path:
     """`stem+suffix` dentro de `directory`, añadiendo ' 2', ' 3'… si ya existe."""
     target = directory / f"{stem}{suffix}"
@@ -443,6 +454,7 @@ def rewrite_attachment_owners(base: Path, old_rel: str, new_rel: str, is_dir: bo
                 changed = True
         if changed:
             write_text_atomic(attachments_dir / _ATTACHMENT_OWNERS_FILE, json.dumps(owners))
+            _invalidate_owners_cache(attachments_dir)
     finally:
         fcntl.flock(lock_fp, fcntl.LOCK_UN)
         lock_fp.close()
@@ -464,6 +476,8 @@ def drop_shares(rel_path: str, is_dir: bool) -> None:
 
 _DIM_SUFFIXES = frozenset({".png", ".jpg", ".jpeg", ".gif", ".webp", ".bmp", ".svg"})
 _DIM_CACHE = {}   # (ruta, mtime, tamaño) -> (ancho, alto) | None
+_DIM_CACHE_MAX = 16384  # La bóveda real tiene ~11.300 imágenes: 2048 hacía que
+                        # el caché se vaciara en cada reconstrucción del árbol.
 
 
 def _jpeg_dimensions(fh):
@@ -551,19 +565,20 @@ def _dimensions_from_head(head, ext):
     return None
 
 
-def image_dimensions(path: Path, mtime: int = None):
+def image_dimensions(path: Path, mtime: int = None, st=None):
     """Ancho/alto leídos de la cabecera del fichero, sin decodificarlo.
 
     Se usa al construir el árbol de la bóveda para que el navegador pueda
     reservar el hueco de las imágenes ANTES de descargarlas (si no, el texto
     salta bajo el cursor mientras se hace scroll). Devuelve None si el formato
-    no es reconocido o la cabecera está truncada; nunca lanza.
+    no es reconocido o la cabecera está truncada; nunca lanza. `st` permite
+    reutilizar el `stat()` que ya hizo `build_tree` para ordenar la entrada.
     """
     ext = path.suffix.lower()
     if ext not in _DIM_SUFFIXES:
         return None
     try:
-        st = path.stat()
+        st = st if st is not None else path.stat()
         key = (str(path), int(mtime if mtime is not None else st.st_mtime), st.st_size)
         if key in _DIM_CACHE:
             dims = _DIM_CACHE[key]
@@ -573,7 +588,7 @@ def image_dimensions(path: Path, mtime: int = None):
                 dims = _jpeg_dimensions(fh)
             else:
                 dims = _dimensions_from_head(fh.read(4096), ext)
-        if len(_DIM_CACHE) > 2048:
+        if len(_DIM_CACHE) > _DIM_CACHE_MAX:
             _DIM_CACHE.clear()
         _DIM_CACHE[key] = dims
         return list(dims) if dims else None
@@ -603,14 +618,15 @@ def build_tree(base: Path, directory: Path, private_paths: set = None,
         # aquí (race condition durante una operación bulk). Lo saltamos.
         try:
             is_dir = entry.is_dir()
-            mtime = int(entry.stat().st_mtime) if not is_dir else None
+            st = entry.stat()
+            mtime = int(st.st_mtime) if not is_dir else None
         except OSError:
             continue
         # `private` es la marca PROPIA (la que se pone y se quita desde el
         # menú) y `private_inherited` la que viene de una carpeta de arriba:
         # el frontend las necesita separadas para no ofrecer "Hacer pública"
         # en una nota que seguiría oculta por su carpeta.
-        rel = rel_of(base, entry)
+        rel = _rel_of_walk(base, entry)
         own_private = rel in private_paths
         if is_dir:
             items.append({
@@ -638,7 +654,7 @@ def build_tree(base: Path, directory: Path, private_paths: set = None,
             }
             # Dimensiones de imagen leídas de la cabecera: el frontend las usa
             # para reservar el hueco antes de que cargue la imagen.
-            dims = image_dimensions(entry, mtime)
+            dims = image_dimensions(entry, mtime, st)
             if dims:
                 item["dims"] = dims
             items.append(item)
@@ -651,15 +667,6 @@ def iter_notes(base: Path):
         if any(part.startswith(".") for part in p.relative_to(base).parts):
             continue
         yield p
-
-
-def iter_files(base: Path):
-    """Adjuntos (todo lo que no es una nota), en orden y saltando lo oculto."""
-    for p in sorted(base.rglob("*")):
-        if any(part.startswith(".") for part in p.relative_to(base).parts):
-            continue
-        if p.is_file() and p.suffix.lower() != ".md":
-            yield p
 
 
 def search_notes(base: Path, terms: list, limit: int, snippet_before: int, snippet_after: int,
@@ -834,11 +841,39 @@ def save_upload(base: Path, uploaded_file, note_path: str = "") -> Path:
     return target
 
 
+_OWNERS_CACHE = {}  # directorio -> (firma del fichero, mapa de dueños)
+
+
+def _invalidate_owners_cache(attachments_dir: Path) -> None:
+    _OWNERS_CACHE.pop(attachments_dir, None)
+
+
 def _read_attachment_owners(attachments_dir: Path) -> dict:
+    """Mapa de dueños, con caché por proceso mientras el fichero no cambie.
+
+    Cada adjunto de un enlace compartido consultaba este fichero de 1,4 MB y
+    lo parseaba de nuevo (10 ms × 20 imágenes = 200 ms por petición). La firma
+    `(mtime_ns, size, ino)` es gratis y cambia siempre porque las escrituras
+    son atómicas (`os.replace`), así que no hay ventana de datos viejos.
+    """
+    path = attachments_dir / _ATTACHMENT_OWNERS_FILE
     try:
-        return json.loads((attachments_dir / _ATTACHMENT_OWNERS_FILE).read_text(encoding="utf-8"))
+        st = path.stat()
+        signature = (st.st_mtime_ns, st.st_size, st.st_ino)
+    except OSError:
+        _invalidate_owners_cache(attachments_dir)
+        return {}
+    cached = _OWNERS_CACHE.get(attachments_dir)
+    if cached and cached[0] == signature:
+        return cached[1]
+    try:
+        owners = json.loads(path.read_text(encoding="utf-8"))
     except (OSError, ValueError):
         return {}
+    if len(_OWNERS_CACHE) > 8:
+        _OWNERS_CACHE.clear()
+    _OWNERS_CACHE[attachments_dir] = (signature, owners)
+    return owners
 
 
 def _record_attachment_owner(attachments_dir: Path, filename: str, note_path: str) -> None:
@@ -848,6 +883,7 @@ def _record_attachment_owner(attachments_dir: Path, filename: str, note_path: st
         owners = _read_attachment_owners(attachments_dir)
         owners[filename] = note_path
         write_text_atomic(attachments_dir / _ATTACHMENT_OWNERS_FILE, json.dumps(owners))
+        _invalidate_owners_cache(attachments_dir)
     finally:
         fcntl.flock(lock_fp, fcntl.LOCK_UN)
         lock_fp.close()
@@ -1025,6 +1061,19 @@ def optimize_images(base: Path):
 
 # ── Export / import ──────────────────────────────────────────────────────────
 
+# Comprimir de nuevo formatos que ya traen su propia compresión sólo gasta CPU
+# (la bóveda real tiene ~11.000 webp): se guardan tal cual en el ZIP.
+_ZIP_STORED_EXTS = frozenset({
+    ".webp", ".png", ".jpg", ".jpeg", ".gif", ".bmp", ".avif", ".ico",
+    ".pdf", ".zip", ".mp4", ".webm", ".mp3", ".m4a", ".ogg", ".woff2",
+})
+
+
+def _zip_compression(arcname: str) -> int:
+    return (zipfile.ZIP_STORED if Path(arcname).suffix.lower() in _ZIP_STORED_EXTS
+            else zipfile.ZIP_DEFLATED)
+
+
 def export_zip(base: Path):
     """Comprime la bóveda entera. Devuelve `(fichero_temporal, tamaño)`.
 
@@ -1037,7 +1086,8 @@ def export_zip(base: Path):
     with zipfile.ZipFile(tmp, "w", zipfile.ZIP_DEFLATED) as zf:
         for f in base.rglob("*"):
             if f.is_file() and not any(p.startswith(".") for p in f.parts):
-                zf.write(f, arcname=str(f.relative_to(base)))
+                arcname = str(f.relative_to(base))
+                zf.write(f, arcname=arcname, compress_type=_zip_compression(arcname))
     size = tmp.tell()
     tmp.seek(0)
     return tmp, size
@@ -1056,10 +1106,11 @@ def export_files_zip(files):
     tmp = tempfile.TemporaryFile()
     with zipfile.ZipFile(tmp, "w", zipfile.ZIP_DEFLATED) as zf:
         for payload, arcname in files:
+            compress_type = _zip_compression(arcname)
             if isinstance(payload, (bytes, bytearray)):
-                zf.writestr(arcname, payload)
+                zf.writestr(arcname, payload, compress_type=compress_type)
             else:
-                zf.write(payload, arcname=arcname)
+                zf.write(payload, arcname=arcname, compress_type=compress_type)
     size = tmp.tell()
     tmp.seek(0)
     return tmp, size
@@ -1173,9 +1224,9 @@ def reject_attachments_root(base: Path, target: Path, verb: str) -> None:
     Es la única carpeta con ruta fija que el backend impone (`save_upload`
     sube ahí siempre): moverla, copiarla o renombrarla dejaría subidas
     futuras creando una "Adjuntos" nueva y vacía en la raíz, duplicando la
-    carpeta y rompiendo la resolución de adjuntos existentes. Único punto
-    para esa operación en `apps.notes.views` evita que una segunda llamada
-    futura se olvide de repetir el guardia.
+    carpeta y rompiendo la resolución de adjuntos existentes. Las TRES
+    operaciones que pueden tocarla (mover, renombrar y borrar) llaman a este
+    mismo guardia en `apps.notes.views`.
     """
     if target == base / ATTACHMENTS_DIR:
         raise VaultError(f"La carpeta de adjuntos no se puede {verb}")
