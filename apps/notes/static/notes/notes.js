@@ -726,14 +726,28 @@ function hitRow(it, snippetHtml, terms){
   row.addEventListener('contextmenu', e => { e.preventDefault(); showCtxMenu(e, it); });
   return row;
 }
-function hlTerms(text, terms){ let h=esc(text);
-  terms.forEach(t=>{ if(!t) return; const re=new RegExp('('+t.replace(/[.*+?^${}()|[\]\\]/g,'\\$&')+')','ig'); h=h.replace(re,'<mark>$1</mark>'); });
-  return h; }
+// Igual que el servidor: comillas dobles = frase literal, resto = términos.
+function parseSearchTerms(q){
+  return (q.match(/"[^"]*"|\S+/g)||[]).map(t=>t.replace(/^"|"$/g,'').trim()).filter(Boolean);
+}
+// Resalta sobre el TEXTO CRUDO y escapa después. Hacerlo al revés rompía
+// entidades: buscar "amp" convertía `&amp;` en `&<mark>amp</mark>;`.
+function hlTerms(text, terms){
+  if(!terms.length) return esc(text);
+  const re=new RegExp('('+terms.map(t=>t.replace(/[.*+?^${}()|[\]\\]/g,'\\$&')).join('|')+')','ig');
+  let out='', last=0, m;
+  while((m=re.exec(text))!==null){
+    if(m[0].length===0){ re.lastIndex++; continue; }
+    out+=esc(text.slice(last,m.index))+'<mark>'+esc(m[0])+'</mark>';
+    last=m.index+m[0].length;
+  }
+  return out+esc(text.slice(last));
+}
 let searchSeq=0;
 let searchAbort=null;
 // Coincidencias por NOMBRE/ruta (instantáneo, cliente) + por CONTENIDO (servidor, async).
 function renderSearchResults(tree, q){
-  const terms=q.split(/\s+/).filter(Boolean);
+  const terms=parseSearchTerms(q);
   // Solo buscamos NOTAS: excluimos imágenes, adjuntos y carpetas de los resultados.
   const nameMatches=FLAT.filter(f=>{if(f.type!=='note') return false; const hay=(f.name+' '+f.path).toLowerCase(); return terms.every(t=>hay.includes(t));});
   const namePaths=new Set(nameMatches.map(f=>f.path));
@@ -756,7 +770,7 @@ async function searchContent(q, namePaths){
   if(searchAbort) searchAbort.abort();
   searchAbort=new AbortController();
   const signal=searchAbort.signal;
-  const terms=q.split(/\s+/).filter(Boolean);
+  const terms=parseSearchTerms(q);
   let data=null;
   try{ data=await fetch('/api/notes/search?q='+encodeURIComponent(q),{signal}).then(r=>r.json()); }catch(e){}
   if(seq!==searchSeq) return;                       // ignora respuestas obsoletas
@@ -764,7 +778,10 @@ async function searchContent(q, namePaths){
   const extra=((data&&data.results)||[]).filter(r=>!namePaths.has(r.path));
   if(!extra.length){ wrap.innerHTML = namePaths.size ? '' : '<div class="tree-empty">Sin resultados</div>'; return; }
   wrap.innerHTML='';
-  const lbl=document.createElement('div'); lbl.className='search-section'; lbl.textContent='En el contenido ('+extra.length+(extra.length>=100?'+':'')+')'; wrap.appendChild(lbl);
+  const total=(data&&data.total)||extra.length;
+  const lbl=document.createElement('div'); lbl.className='search-section';
+  lbl.textContent='En el contenido ('+(total>extra.length ? extra.length+' de '+total : extra.length)+')';
+  wrap.appendChild(lbl);
   extra.forEach(r=>wrap.appendChild(hitRow({type:'note', name:r.name, path:r.path}, hlTerms(r.snippet||'', terms), terms)));
 }
 function allFolderPaths(items, acc){ items.forEach(it=>{ if(it.type==='folder'){ acc.push(it.path); allFolderPaths(it.children||[], acc);} }); return acc; }
@@ -832,7 +849,10 @@ async function openNote(path, terms, opts){
   const row=document.querySelector(`.tree-row[data-path="${cssEsc(path)}"]`); if(row) row.classList.add('active');
   if(window.innerWidth<760) closeSidebarMobile();
   if(ED) ED.view.scrollDOM.scrollTop=0;
-  if(terms && terms.length) jumpToMatch(terms);   // venido de un resultado de búsqueda
+  // Venido de un resultado de búsqueda: abre la lupa con el término más
+  // específico. Antes sólo se movía el cursor de CodeMirror en modo edición,
+  // así que en lectura (la vista por defecto) no se veía ningún resaltado.
+  if(terms && terms.length) showNoteFindFor(terms.slice().sort((a,b)=>b.length-a.length)[0]);
   // Pestañas: actualizar la activa (o crear la primera) con esta ruta.
   if(activeTabIdx < 0 || tabs.length === 0){ tabs.push({path:res.path, history:[], idx:-1}); activeTabIdx = 0; }
   else { tabs[activeTabIdx].path = res.path; }
@@ -979,15 +999,14 @@ async function closeTab(idx){
   }
 }
 
-// Coloca el cursor del editor en la primera coincidencia y hace scroll (CM
-// revela ese bloque en crudo automáticamente al tener el cursor dentro).
-function jumpToMatch(terms){
-  if(!ED) return;
-  const list=terms.filter(Boolean); if(!list.length) return;
-  ensureEditorContent();   // venimos de un resultado de búsqueda: necesita el texto vivo
-  const text=ED.getValue().toLowerCase();
-  let pos=-1; list.forEach(t=>{const i=text.indexOf(t.toLowerCase()); if(i>=0&&(pos<0||i<pos))pos=i;});
-  if(pos>=0){ try{ ED.view.dispatch({selection:{anchor:pos, head:pos}, scrollIntoView:true}); ED.focus(); }catch(e){} }
+// Un resultado del buscador general abre la lupa de la nota con ese término.
+// Funciona igual en lectura (marcas <mark>) y en edición (decoraciones CM).
+function showNoteFindFor(q){
+  if(!q || !nfEls()) return;
+  if(!NF.open) toggleNoteFind(true);
+  if(!NF.open) return;
+  NF.input.value=q; NF.q=q; NF.index=0;
+  nfApply(true);
 }
 // Renderiza una nota en el pane oculto exactamente como la vería el Chromium
 // del servidor (KaTeX, código, imágenes incrustadas como data-URI, columnas
@@ -1700,15 +1719,16 @@ function toggleViewMode(){
    usan decoraciones de CodeMirror (por eso balucm.js exporta StateField,
    Decoration y RangeSetBuilder y acepta extensiones al crear el editor). */
 const NF = {
-  open:false, q:'', caseSensitive:false, index:0, matches:[], readerMarks:[], path:null,
+  open:false, q:'', caseSensitive:false, wholeWord:false, capped:false,
+  index:0, matches:[], readerMarks:[], path:null,
   version:0, appliedVersion:0, timer:null, field:null, returnFocus:null,
-  btn:null, panel:null, input:null, caseBtn:null, count:null, prev:null, next:null
+  btn:null, panel:null, input:null, caseBtn:null, wordBtn:null, count:null, prev:null, next:null
 };
 function nfEls(){
   if(NF.btn) return true;
   NF.btn=$('btn-note-find'); NF.panel=$('note-find-panel'); NF.input=$('note-find-input');
-  NF.caseBtn=$('note-find-case'); NF.count=$('note-find-count');
-  NF.prev=$('note-find-prev'); NF.next=$('note-find-next');
+  NF.caseBtn=$('note-find-case'); NF.wordBtn=$('note-find-word');
+  NF.count=$('note-find-count'); NF.prev=$('note-find-prev'); NF.next=$('note-find-next');
   return !!(NF.btn && NF.panel && NF.input);
 }
 function nfFindMatches(text, q, sensitive){
@@ -1719,15 +1739,24 @@ function nfFindMatches(text, q, sensitive){
   // "İ" en dos code units y desplazar todos los offsets). Escapamos la query
   // porque es texto del usuario, no un patrón.
   const escaped=q.replace(/[.*+?^${}()|[\]\\]/g,'\\$&');
+  // `\\b` de JS es ASCII-only: con acentos no reconocería el final de una
+  // palabra. Los lookarounds con propiedades Unicode sí, y son de ancho cero
+  // (no desplazan los offsets que luego usan CM y el DOM).
+  const left=NF.wholeWord?'(?<![\\p{L}\\p{N}_])':'';
+  const right=NF.wholeWord?'(?![\\p{L}\\p{N}_])':'';
   let re;
-  try{ re=new RegExp(escaped, sensitive?'gu':'giu'); }
-  catch(_){ try{ re=new RegExp(escaped, sensitive?'g':'gi'); }catch(__){ return out; } }
+  try{ re=new RegExp(left+escaped+right, sensitive?'gu':'giu'); }
+  catch(_){
+    try{ re=new RegExp((NF.wholeWord?'\\b':'')+escaped+(NF.wholeWord?'\\b':''), sensitive?'g':'gi'); }
+    catch(__){ return out; }
+  }
   let m, guard=0;
   // Tope generoso: evita congelar la pestaña si alguien busca "a" en una nota enorme.
   while((m=re.exec(text))!==null && guard++<20000){
     if(m[0].length===0){ re.lastIndex++; continue; }
     out.push({from:m.index, to:m.index+m[0].length});
   }
+  NF.capped=guard>=20000;
   return out;
 }
 function nfDecorations(doc){
@@ -1760,7 +1789,7 @@ function nfField(){
 function nfUpdateUI(){
   if(!nfEls()) return;
   const n=NF.matches.length;
-  NF.count.textContent=(NF.q ? (n?NF.index+1:0) : 0)+'/'+n;
+  NF.count.textContent=(NF.q ? (n?NF.index+1:0) : 0)+'/'+n+(NF.capped&&n>=20000?'+':'');
   NF.prev.disabled=NF.next.disabled=!n;
   NF.input.setAttribute('aria-invalid', NF.q && !n ? 'true':'false');
 }
@@ -1782,7 +1811,7 @@ function nfMarkReader(scroll){
     const walker=document.createTreeWalker(rd, NodeFilter.SHOW_TEXT, {acceptNode(node){
       if(!node.nodeValue) return NodeFilter.FILTER_REJECT;
       const p=node.parentElement;
-      if(!p || p.closest('script,style,svg,math,.katex,.mermaid,.code-copy')) return NodeFilter.FILTER_REJECT;
+      if(!p || p.closest('script,style,svg,math,.katex,.mermaid,.code-copy,[hidden],details:not([open]),.is-hidden')) return NodeFilter.FILTER_REJECT;
       return NodeFilter.FILTER_ACCEPT;
     }});
     let node;
@@ -2885,6 +2914,12 @@ NF.caseBtn.addEventListener('click', ()=>{
   clearTimeout(NF.timer); NF.timer=null;
   NF.caseSensitive=!NF.caseSensitive;
   NF.caseBtn.setAttribute('aria-pressed',NF.caseSensitive?'true':'false');
+  NF.index=0; NF.input.focus(); nfApply(false);
+});
+if(NF.wordBtn) NF.wordBtn.addEventListener('click', ()=>{
+  clearTimeout(NF.timer); NF.timer=null;
+  NF.wholeWord=!NF.wholeWord;
+  NF.wordBtn.setAttribute('aria-pressed',NF.wholeWord?'true':'false');
   NF.index=0; NF.input.focus(); nfApply(false);
 });
 NF.prev.addEventListener('click', ()=>{ nfStep(-1); NF.input.focus(); });

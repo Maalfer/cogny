@@ -29,6 +29,7 @@ from django.core.cache import cache
 from django.db import transaction
 
 from .models import SharedNote
+from .search import rank_search
 
 log = logging.getLogger(__name__)
 
@@ -751,33 +752,35 @@ def iter_notes(base: Path):
         yield p
 
 
-def search_notes(base: Path, terms: list, limit: int, snippet_before: int, snippet_after: int,
-                 exclude: set = frozenset()):
-    """Notas que contienen TODOS los términos. Devuelve `(path, texto, idx)`.
+def iter_note_entries(base: Path, exclude: set = frozenset()):
+    """Entradas ``(ruta, nombre, texto, minúsculas)`` para el buscador.
 
-    El índice es el de la primera aparición del primer término: quien llama
-    decide con qué margen recorta el fragmento que enseña. `exclude` son rutas
-    relativas de notas O de carpetas (en cuyo caso cae todo lo que cuelga de
-    ellas, ver `marked_private`) y se descarta ANTES de contar para el `limit`
-    — si no, una nota privada que encajase se comería un hueco del cupo de
-    resultados públicos.
+    `exclude` son rutas relativas de notas O de carpetas (en ese caso cae todo
+    lo que cuelga de ellas, ver `marked_private`). Se descarta ANTES de puntuar
+    para que una nota privada no se coma un hueco del cupo de resultados.
     """
-    found = 0
     for f in iter_notes(base):
-        if exclude and marked_private(exclude, rel_of(base, f)):
+        rel = rel_of(base, f)
+        if exclude and marked_private(exclude, rel):
             continue
         try:
             text = f.read_text(encoding="utf-8")
         except (OSError, UnicodeDecodeError):
             continue
-        low = text.lower()
-        if not all(t in low for t in terms):
-            continue
-        idx = low.find(terms[0])
-        yield f, text[max(0, idx - snippet_before): idx + snippet_after].replace("\n", " ")
-        found += 1
-        if found >= limit:
-            return
+        yield f, f.stem, text, text.lower()
+
+
+def search_notes(base: Path, terms: list, limit: int, snippet_before: int, snippet_after: int,
+                 exclude: set = frozenset()):
+    """Notas que contienen TODOS los términos, ordenadas por relevancia.
+
+    Devuelve ``(ruta, fragmento)`` como antes; el ranking y el recorte viven en
+    `apps.notes.search`, compartidos con el lector público.
+    """
+    results, _ = rank_search(iter_note_entries(base, exclude), terms,
+                             limit=limit, before=snippet_before, after=snippet_after)
+    for result in results:
+        yield result["path"], result["snippet"]
 
 
 # ── Estadísticas ─────────────────────────────────────────────────────────────

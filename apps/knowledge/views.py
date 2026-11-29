@@ -32,6 +32,7 @@ from apps.accounts.permissions import require_owner
 from apps.core.api import as_bool, as_int, as_text, error_response as _err, json_body
 from apps.core.cache_utils import safe_get, safe_set
 from apps.notes import vault
+from apps.notes.search import parse_query, rank_search
 from apps.notes.vault import VaultError
 
 from . import access
@@ -271,31 +272,23 @@ def api_note(request):
 def api_search(request):
     root = vault.root()
     query = (request.GET.get("q") or "").strip()
-    terms = [t.lower() for t in query.split() if t]
+    terms = parse_query(query)
     if not terms:
-        return JsonResponse({"results": []})
+        return JsonResponse({"results": [], "total": 0})
     # La huella de privacidad va en la clave: si una nota se esconde, su
     # resultado cacheado deja de servirse al instante.
     stamp = _private_stamp(root)
     key = search_key(query.lower(), stamp)
-    results = safe_get(key)
-    if results is None:
+    payload = safe_get(key)
+    if payload is None:
         private = vault.read_private(root)
-        results = []
-        for rel, name, text, low in _get_note_index(root):
-            if vault.marked_private(private, rel):
-                continue
-            if not all(t in low for t in terms):
-                continue
-            idx = low.find(terms[0])
-            results.append({
-                "path": rel, "name": name,
-                "snippet": text[max(0, idx - 40):idx + 80].replace("\n", " "),
-            })
-            if len(results) >= SEARCH_LIMIT:
-                break
-        safe_set(key, results, SEARCH_TTL)
-    resp = JsonResponse({"results": results})
+        entries = ((rel, name, text, low) for rel, name, text, low in _get_note_index(root)
+                   if not vault.marked_private(private, rel))
+        ranked, total = rank_search(entries, terms, limit=SEARCH_LIMIT,
+                                    before=40, after=80)
+        payload = {"results": ranked, "total": total}
+        safe_set(key, payload, SEARCH_TTL)
+    resp = JsonResponse(payload)
     resp["Cache-Control"] = "private, max-age=30"
     return resp
 

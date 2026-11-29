@@ -149,6 +149,8 @@
 .note-find-btn svg{width:15px;height:15px}
 .note-find-case{width:28px;font:700 .74rem/1 inherit;letter-spacing:.02em}
 .note-find-case[aria-pressed="true"]{background:var(--vault-accent);color:#fff}
+.note-find-word{width:28px;font:700 .74rem/1 inherit;letter-spacing:-.03em;text-decoration:underline;text-decoration-style:dotted;text-underline-offset:2px}
+.note-find-word[aria-pressed="true"]{background:var(--vault-accent);color:#fff}
 /* Coincidencias: en lectura son <mark> del DOM; en edición, decoraciones de
    CodeMirror. La activa se distingue también con borde para que se vea aunque
    el tema de la bóveda ya pinte <mark> de amarillo. */
@@ -163,7 +165,8 @@
 :root:is([data-theme="light"]) .note-find-count{color:#64748b}
 :root:is([data-theme="light"]) .note-find-btn{background:rgba(0,0,0,.05);color:#4d5566}
 :root:is([data-theme="light"]) .note-find-btn:hover{background:rgba(0,0,0,.1);color:#111}
-:root:is([data-theme="light"]) .note-find-case[aria-pressed="true"]{background:var(--vault-accent);color:#fff}
+:root:is([data-theme="light"]) .note-find-case[aria-pressed="true"],
+:root:is([data-theme="light"]) .note-find-word[aria-pressed="true"]{background:var(--vault-accent);color:#fff}
 .vault-title{flex:1;min-width:0;font-size:.92rem;font-weight:600;color:#fff;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;display:flex;align-items:center;gap:.15rem;padding:.32rem .75rem;margin-right:.25rem;background:rgba(255,255,255,.035);border:1px solid var(--vault-line);border-radius:9px;box-shadow:inset 0 1px 0 rgba(255,255,255,.04);transition:border-color .15s ease,background-color .15s ease}
 .vault-title .crumb{color:rgba(255,255,255,.35);font-weight:500;flex-shrink:0}.vault-title .crumb-link{cursor:pointer;text-decoration:underline;text-underline-offset:2px;text-decoration-color:rgba(255,255,255,.25);transition:color .12s,text-decoration-color .12s}.vault-title .crumb-link:hover{color:rgba(255,255,255,.9);text-decoration-color:rgba(255,255,255,.7)}
 .vault-title .crumb-note{cursor:pointer;text-decoration:underline;text-underline-offset:2px;text-decoration-color:rgba(255,255,255,.25);transition:color .12s,text-decoration-color .12s,transform .18s ease;transform-origin:left center;display:inline-block}.vault-title .crumb-note:hover{color:var(--vault-accent);text-decoration-color:var(--vault-accent);transform:scale(1.04)}

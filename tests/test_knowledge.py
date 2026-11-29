@@ -316,6 +316,13 @@ class PublicVaultLoadTests(VaultTestCase):
         self.assertEqual(first, second)
         self.assertEqual(first["results"][0]["path"], "Linux/Permisos.md")
 
+    def test_la_busqueda_entiende_frases_y_cuenta_todos(self):
+        self.write_note("Linux/Frase.md", "trabaja en blue team")
+        self.write_note("Linux/Separado.md", "blue y luego team")
+        data = self.client.get(API + '/search?q=%22blue%20team%22').json()
+        self.assertEqual([r['path'] for r in data['results']], ['Linux/Frase.md'])
+        self.assertEqual(data['total'], 1)
+
     def test_ocultar_una_nota_la_saca_de_la_busqueda_al_instante(self):
         hits = self.client.get(API + "/search?q=chown").json()["results"]
         self.assertEqual([h["path"] for h in hits], ["Linux/Permisos.md"])

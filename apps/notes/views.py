@@ -27,6 +27,7 @@ from django.views.decorators.http import require_GET, require_POST
 from apps.accounts.permissions import require_owner, require_write
 from apps.core.api import as_bool, as_int, as_text, error_response as _err, json_body
 from apps.core.cache_utils import safe_get, safe_set
+from apps.notes.search import parse_query, rank_search
 
 from . import imagesexport, pdf, sharing, themes, vault, worddoc
 from .models import PdfTheme, PdfThemeImage, SharedNote
@@ -332,21 +333,25 @@ def delete(request):
 @require_GET
 def search(request):
     root = vault.root()
-    terms = [t.lower() for t in (request.GET.get("q") or "").split() if t]
+    terms = parse_query(request.GET.get("q") or "")
     if not terms:
-        return JsonResponse({"results": []})
-    digest = hashlib.sha1(" ".join(terms).encode("utf-8")).hexdigest()[:16]
-    key = f"notes:search:v1:{vault.vault_version()}:{digest}"
-    results = safe_get(key)
-    if results is None:
-        results = [
-            {"path": vault.rel_of(root, f), "name": f.stem, "snippet": snippet,
-             "updated": int(f.stat().st_mtime)}
-            for f, snippet in vault.search_notes(root, terms, limit=50,
-                                                 snippet_before=40, snippet_after=80)
-        ]
-        safe_set(key, results, 60)
-    return JsonResponse({"results": results})
+        return JsonResponse({"results": [], "total": 0})
+    digest = hashlib.sha1("\x1f".join(terms).encode("utf-8")).hexdigest()[:16]
+    key = f"notes:search:v2:{vault.vault_version()}:{digest}"
+    payload = safe_get(key)
+    if payload is None:
+        ranked, total = rank_search(vault.iter_note_entries(root), terms,
+                                    limit=50, before=40, after=80)
+        payload = {
+            "results": [
+                {"path": vault.rel_of(root, r["path"]), "name": r["name"],
+                 "snippet": r["snippet"], "updated": int(r["path"].stat().st_mtime)}
+                for r in ranked
+            ],
+            "total": total,
+        }
+        safe_set(key, payload, 60)
+    return JsonResponse(payload)
 
 
 @login_required

@@ -494,8 +494,24 @@
 
   /* ════════════ Buscador ════════════ */
 
-  let searchTimer;
+  let searchTimer, searchSeq = 0, searchAbort = null;
   const qInput = $('kn-q');
+  // Igual que en la bóveda privada: las comillas agrupan frases exactas.
+  const parseSearchTerms = q => (q.match(/"[^"]*"|\S+/g) || [])
+    .map(t => t.replace(/^"|"$/g, '').trim()).filter(Boolean);
+  // Resalta el texto crudo y escapa después: escapar antes rompía entidades
+  // como `&amp;` cuando la consulta contenía "amp".
+  function hlTerms(text, terms) {
+    if (!terms.length) return esc(text);
+    const re = new RegExp('(' + terms.map(t => t.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')).join('|') + ')', 'ig');
+    let out = '', last = 0, m;
+    while ((m = re.exec(text)) !== null) {
+      if (!m[0].length) { re.lastIndex++; continue; }
+      out += esc(text.slice(last, m.index)) + '<mark>' + esc(m[0]) + '</mark>';
+      last = m.index + m[0].length;
+    }
+    return out + esc(text.slice(last));
+  }
 
   function showTree() {
     $('kn-results').hidden = true;
@@ -505,26 +521,38 @@
 
   async function runSearch(q) {
     const box = $('kn-results');
+    const seq = ++searchSeq;
+    // Igual que en la bóveda privada: descarta la respuesta vieja y cancela la
+    // búsqueda anterior en el servidor para no releer la bóveda por cada tecla.
+    if (searchAbort) searchAbort.abort();
+    searchAbort = new AbortController();
     $('kn-tree').hidden = true;
     box.hidden = false;
     box.innerHTML = '<p class="kn-empty">Buscando…</p>';
     let res;
     try {
-      res = await fetch(API + '/search?q=' + encodeURIComponent(q)).then(r => r.json());
+      res = await fetch(API + '/search?q=' + encodeURIComponent(q),
+                        { signal: searchAbort.signal }).then(r => r.json());
     } catch (_) {
+      if (seq !== searchSeq) return;
       box.innerHTML = '<p class="kn-empty">No se ha podido buscar.</p>';
       return;
     }
+    if (seq !== searchSeq) return;
     const list = res.results || [];
     if (!list.length) {
       box.innerHTML = `<p class="kn-empty">Nada para “${esc(q)}”.</p>`;
       return;
     }
-    box.innerHTML = list.map(r => `
+    const terms = parseSearchTerms(q);
+    const total = res.total || list.length;
+    const count = total > list.length
+      ? `<p class="kn-count">Mostrando ${list.length} de ${total}</p>` : '';
+    box.innerHTML = count + list.map(r => `
       <button type="button" class="kn-hit" data-note="${esc(r.path)}">
         <span class="kn-hit-name">${esc(r.name)}</span>
         <span class="kn-hit-path">${esc(r.path)}</span>
-        <span class="kn-hit-snippet">${esc(r.snippet)}</span>
+        <span class="kn-hit-snippet">${hlTerms(r.snippet, terms)}</span>
       </button>`).join('');
   }
 

@@ -84,7 +84,7 @@
     <!-- Botones "Nota"/"Carpeta" eliminados (2026-09-07): la creación se hace
          desde el menú contextual del árbol (clic derecho). -->
     <div class="vault-search hidden" id="vault-search">
-      <input type="search" id="vault-search-input" placeholder="Buscar notas..." autocomplete="off" aria-label="Buscar notas en la bóveda">
+      <input type="search" id="vault-search-input" placeholder="Buscar notas..." autocomplete="off" aria-label="Buscar notas en la bóveda" title="Separa términos con espacios; usa comillas para una frase exacta">
       <button type="button" id="vault-search-clear" class="vault-search-clear" aria-label="Borrar búsqueda" tabindex="-1">
         <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M6 6l12 12M18 6L6 18"/></svg>
       </button>
@@ -196,6 +196,7 @@
         <svg class="note-find-lens" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M15.5 14h-.79l-.28-.27a6.5 6.5 0 1 0-.7.7l.27.28v.79l5 4.99L20.49 19l-4.99-5zm-6 0A4.5 4.5 0 1 1 14 9.5 4.5 4.5 0 0 1 9.5 14z"/></svg>
         <input type="search" id="note-find-input" placeholder="Buscar en esta nota…" autocomplete="off" spellcheck="false" aria-label="Texto a buscar en esta nota" aria-controls="note-find-count">
         <button type="button" class="note-find-btn note-find-case" id="note-find-case" title="Distinguir mayúsculas y minúsculas" aria-label="Distinguir mayúsculas y minúsculas" aria-pressed="false">Aa</button>
+        <button type="button" class="note-find-btn note-find-word" id="note-find-word" title="Solo palabras completas" aria-label="Solo palabras completas" aria-pressed="false">ab</button>
         <span class="note-find-count" id="note-find-count" role="status" aria-live="polite">0/0</span>
         <button type="button" class="note-find-btn" id="note-find-prev" title="Coincidencia anterior (Shift+Enter)" aria-label="Coincidencia anterior">
           <svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M7.41 15.41 12 10.83l4.59 4.58L18 14l-6-6-6 6z"/></svg>

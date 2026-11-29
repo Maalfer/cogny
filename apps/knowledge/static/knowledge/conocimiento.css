@@ -201,6 +201,8 @@
   font-size: .76rem;
   line-height: 1.4;
 }
+.kn-hit-snippet mark{ background: rgba(245, 200, 66, .28); color: var(--text); padding: 0 .1em; border-radius: 2px; }
+.kn-count{ margin: 0 0 .4rem; color: var(--text3); font-size: .72rem; }
 
 /* ─────────────────────────── Contenido ─────────────────────────── */
 .kn-main{

@@ -124,11 +124,26 @@ class NotesCrudTests(VaultTestCase):
         results = self.client.get("/api/notes/search?q=aguja").json()["results"]
         self.assertEqual([r["name"] for r in results], ["uno"])
 
+    def test_busqueda_con_frase_y_total(self):
+        self.write_note("uno.md", "trabaja en blue team")
+        self.write_note("dos.md", "blue y después team")
+        resp = self.client.get('/api/notes/search?q=%22blue%20team%22').json()
+        self.assertEqual([r["name"] for r in resp["results"]], ["uno"])
+        self.assertEqual(resp["total"], 1)
+
+    def test_busqueda_ordena_por_relevancia_y_cuenta_todos(self):
+        self.write_note("aaa.md", "chmod mencionado una vez")
+        self.write_note("zzz.md", "chmod chmod chmod")
+        resp = self.client.get("/api/notes/search?q=chmod").json()
+        self.assertEqual([r["name"] for r in resp["results"]], ["zzz", "aaa"])
+        self.assertEqual(resp["total"], 2)
+
     def test_la_barra_de_la_nota_lleva_la_lupa_de_busqueda_interna(self):
         resp = self.client.get("/")
         self.assertContains(resp, 'id="btn-note-find"', status_code=200)
         self.assertContains(resp, 'id="note-find-panel"', status_code=200)
         self.assertContains(resp, 'id="note-find-input"', status_code=200)
+        self.assertContains(resp, 'id="note-find-word"', status_code=200)
         # Django no reconoce comentarios {# … #} multilínea: se renderizan como
         # texto y rompen la barra (anónimo flex item). Los nuestros van en una línea.
         self.assertNotContains(resp, 'Lupa de búsqueda DENTRO')

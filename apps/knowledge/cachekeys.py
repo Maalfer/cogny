@@ -41,4 +41,4 @@ def search_key(query: str, stamp: int = 0) -> str:
     # Hash completo en vez de los 200 primeros caracteres: dos búsquedas
     # largas que compartan prefijo no deben devolver los mismos resultados.
     digest = hashlib.sha1(query.encode("utf-8")).hexdigest()[:16]
-    return f"kn:search:v4:{vault_tag()}:{_stamp_tag(stamp)}:{digest}"
+    return f"kn:search:v5:{vault_tag()}:{_stamp_tag(stamp)}:{digest}"
