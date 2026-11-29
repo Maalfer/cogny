@@ -19,12 +19,13 @@ import functools
 
 from django.conf import settings
 from django.core import signing
-from django.core.cache import cache
 from django.db.models import F
 from django.http import Http404, JsonResponse
 from django.shortcuts import render
 from django.utils import timezone
 from django.utils.http import urlencode
+
+from apps.core.cache_utils import safe_get, safe_set
 
 from .cachekeys import config_key, master_tokens_key
 from .models import MasterLink, PublicVault
@@ -45,19 +46,19 @@ CACHE_TTL = 60
 
 
 def _config() -> PublicVault:
-    cfg = cache.get(config_key())
+    cfg = safe_get(config_key())
     if cfg is None:
         cfg = PublicVault.get()
-        cache.set(config_key(), cfg, CACHE_TTL)
+        safe_set(config_key(), cfg, CACHE_TTL)
     return cfg
 
 
 def _active_tokens() -> set:
-    tokens = cache.get(master_tokens_key())
+    tokens = safe_get(master_tokens_key())
     if tokens is None:
         tokens = {str(t) for t in MasterLink.objects.filter(revoked=False)
                   .values_list("token", flat=True)}
-        cache.set(master_tokens_key(), tokens, CACHE_TTL)
+        safe_set(master_tokens_key(), tokens, CACHE_TTL)
     return tokens
 
 
@@ -86,7 +87,7 @@ def read_grant(request) -> dict:
             # otro proceso: si la BD dice que no, se echa al visitante igual.
             if not MasterLink.objects.filter(token=token, revoked=False).exists():
                 return {}
-            cache.set(master_tokens_key(), tokens | {token}, CACHE_TTL)
+            safe_set(master_tokens_key(), tokens | {token}, CACHE_TTL)
     return data
 
 

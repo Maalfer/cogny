@@ -112,7 +112,7 @@
   // cualquier visitante sin necesidad de cuenta en el sitio.
   const SANITIZE_CONFIG = {USE_PROFILES: {html: true, mathMl: true, svg: true}};
 
-  function renderMarkdown(src) {
+  function renderMarkdownUncached(src) {
     const { body, props } = parseFrontmatter(src);
     let html = '';
     if (props) {
@@ -122,6 +122,24 @@
     }
     html += marked.parse(extractFootnotes(body));
     return DOMPurify.sanitize(html, SANITIZE_CONFIG);
+  }
+
+  // Reabrir una nota (o hacer scroll en el editor) repetía marked + DOMPurify
+  // sobre el mismo texto. El HTML ya saneado se reutiliza; el post-proceso sigue
+  // ejecutándose sobre los nodos recién montados, así que resaltado, embeds y
+  // diagramas se siguen construyendo igual.
+  const MD_HTML_CACHE = new Map();
+  const MD_HTML_MAX = 120;
+  function renderMarkdown(src) {
+    let html = MD_HTML_CACHE.get(src);
+    if (html === undefined) {
+      html = renderMarkdownUncached(src);
+      if (MD_HTML_CACHE.size >= MD_HTML_MAX) {
+        MD_HTML_CACHE.delete(MD_HTML_CACHE.keys().next().value);
+      }
+      MD_HTML_CACHE.set(src, html);
+    }
+    return html;
   }
 
   /* ── Post-proceso: resaltado de código, callouts, mermaid ────────────────── */

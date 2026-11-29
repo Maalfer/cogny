@@ -82,8 +82,15 @@ aplica `migrate` y `collectstatic` antes de arrancar gunicorn — no hace falta
 tocarlo al añadir apps o migraciones nuevas, es genérico.
 
 En producción, `scripts/cogny.service` es la unidad systemd de referencia
-(gunicorn detrás de nginx con TLS). Tras tocar estáticos: `collectstatic`,
-subir `ASSET_VERSION` en `.env` y reiniciar el servicio.
+(gunicorn detrás de nginx con TLS). Tras tocar estáticos: si editaste
+`notes.js`, `shared.js` o `conocimiento.js`, ejecuta `scripts/minify_static.sh`
+(las plantillas cargan los `.min.js`, las fuentes siguen siendo los `.js`),
+después `collectstatic`, sube `ASSET_VERSION` en `.env` y reinicia el servicio.
+
+Para cualquier comprobación con `manage.py`/shell en producción, ejecútala como
+`www-data` (o con `CACHE_DIR` apuntando a un temporal): los `.djcache` que crea
+root no los puede leer gunicorn. De todos modos la app ya degrada a recalcular
+si la caché falla, en vez de devolver 500.
 
 ## Qué NO va al repo
 

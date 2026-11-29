@@ -2,9 +2,10 @@
 import secrets
 
 from django.conf import settings
-from django.core.cache import cache
 from django.http import HttpResponse
 from django.utils.deprecation import MiddlewareMixin
+
+from .cache_utils import safe_delete, safe_get, safe_set
 
 # Cache corta: evita una consulta a BD en cada petición anónima (lector
 # público de /conocimiento, notas compartidas, login...) sin dejar los temas
@@ -20,8 +21,8 @@ def invalidate_theme_cache():
     Se tiran los dos: si el público está en «same», cambiar el personal tiene
     que cambiar también lo que ven los visitantes.
     """
-    cache.delete(_OWNER_THEME_CACHE_KEY)
-    cache.delete(_PUBLIC_THEME_CACHE_KEY)
+    safe_delete(_OWNER_THEME_CACHE_KEY)
+    safe_delete(_PUBLIC_THEME_CACHE_KEY)
 
 
 class GlobalContextMiddleware(MiddlewareMixin):
@@ -44,7 +45,7 @@ class GlobalContextMiddleware(MiddlewareMixin):
 
     @staticmethod
     def _owner_theme():
-        theme = cache.get(_OWNER_THEME_CACHE_KEY)
+        theme = safe_get(_OWNER_THEME_CACHE_KEY)
         if theme is None:
             from apps.accounts.models import User
             theme = (
@@ -53,14 +54,14 @@ class GlobalContextMiddleware(MiddlewareMixin):
                 .first()
                 or "dark"
             )
-            cache.set(_OWNER_THEME_CACHE_KEY, theme, _THEME_CACHE_TTL)
+            safe_set(_OWNER_THEME_CACHE_KEY, theme, _THEME_CACHE_TTL)
         return theme
 
     @classmethod
     def _public_theme(cls):
         from apps.accounts.models import User
 
-        theme = cache.get(_PUBLIC_THEME_CACHE_KEY)
+        theme = safe_get(_PUBLIC_THEME_CACHE_KEY)
         if theme is None:
             theme = (
                 User.objects.filter(role=User.ROLE_OWNER)
@@ -68,7 +69,7 @@ class GlobalContextMiddleware(MiddlewareMixin):
                 .first()
                 or User.PUBLIC_THEME_SAME
             )
-            cache.set(_PUBLIC_THEME_CACHE_KEY, theme, _THEME_CACHE_TTL)
+            safe_set(_PUBLIC_THEME_CACHE_KEY, theme, _THEME_CACHE_TTL)
         if theme == User.PUBLIC_THEME_SAME:
             return cls._owner_theme()
         return theme

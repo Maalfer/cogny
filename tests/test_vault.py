@@ -134,6 +134,27 @@ class ImageDimensionsTests(VaultTestCase):
         self.assertEqual(tree["foto.png"]["dims"], [12, 34])
         self.assertEqual(tree["foto.jpg"]["dims"], [20, 10])
 
+    def test_dimensiones_sobreviven_al_reciclaje_del_worker(self):
+        """Otro proceso (o un worker nuevo) no debe volver a abrir 11.900 imágenes."""
+        root = vault.root()
+        def png(w, h, extra=b""):
+            return (b"\x89PNG\r\n\x1a\n\x00\x00\x00\x0dIHDR"
+                    + w.to_bytes(4, "big") + h.to_bytes(4, "big") + extra)
+
+        (root / "foto.png").write_bytes(png(12, 34))
+        vault.build_tree(root, root)   # al terminar vuelca las medidas a la caché
+
+        # Simula un worker recién arrancado: se le olvida lo que tenía en memoria,
+        # pero no la caché compartida.
+        vault._DIM_CACHE.clear()
+        vault._DIM_CACHE_LOADED = False
+        self.assertEqual(vault.image_dimensions(root / "foto.png"), [12, 34])
+
+        # La firma incluye el tamaño: una imagen reescrita se mide de nuevo
+        # aunque siga en la caché la entrada con la misma ruta.
+        (root / "foto.png").write_bytes(png(56, 78, b"\x00" * 32))
+        self.assertEqual(vault.image_dimensions(root / "foto.png"), [56, 78])
+
     def test_svg_con_viewbox(self):
         root = vault.root()
         (root / "vector.svg").write_text('<svg viewBox="0 0 32 16"><rect/></svg>', encoding="utf-8")
@@ -158,6 +179,14 @@ class StatsTests(VaultTestCase):
         self.assertEqual(stats["n_images"], 1)
         self.assertEqual(stats["n_folders"], 1)
         self.assertEqual(stats["total_bytes"], 15)
+
+
+class EmbedRewriteTests(VaultTestCase):
+    def test_renombrar_imagenes_no_rompe_los_embeds_solapados(self):
+        text = "uno ![[cap.png|400]] dos ![[cap.png 2.png]] tres [[cap.png]]"
+        out = vault._rewrite_embed_names(
+            text, {"cap.png": "a.webp", "cap.png 2.png": "b.webp"})
+        self.assertEqual(out, "uno ![[a.webp|400]] dos ![[b.webp]] tres [[cap.png]]")
 
 
 class CacheWarmTests(VaultTestCase):

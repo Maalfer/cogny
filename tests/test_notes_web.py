@@ -1,6 +1,7 @@
 """Endpoints del vault que consume la web (sesión + CSRF)."""
 import io
 import zipfile
+from unittest.mock import patch
 
 from apps.accounts.models import User
 from apps.notes.models import SharedNote
@@ -92,6 +93,30 @@ class NotesCrudTests(VaultTestCase):
                                         {"folder": "", "order": ["b.md", "a.md"]}).status_code, 200)
         names = [n["name"] for n in self.client.get("/api/notes/tree").json()["tree"]]
         self.assertEqual(names, ["b", "a"])
+
+    def test_el_arbol_en_memoria_se_rompe_al_escribir(self):
+        """La caché del árbol no puede quedarse con el nombre anterior."""
+        created = self.json_post("/api/notes/create", {"parent": "", "name": "Vieja"})
+        first = self.client.get("/api/notes/tree")
+        self.assertIn("Vieja", [n["name"] for n in first.json()["tree"]])
+        renamed = self.json_post("/api/notes/rename",
+                                 {"path": created.json()["path"], "name": "Nueva"})
+        self.assertEqual(renamed.status_code, 200)
+        second = self.client.get("/api/notes/tree",
+                                 HTTP_IF_NONE_MATCH=first["ETag"])
+        self.assertEqual(second.status_code, 200)
+        self.assertIn("Nueva", [n["name"] for n in second.json()["tree"]])
+
+    def test_una_cache_ilegible_no_tumba_el_arbol(self):
+        """Si otro usuario dejó un .djcache cerrado, se recalcula y ya."""
+        self.write_note("Siempre.md")
+        with patch("django.core.cache.backends.filebased.FileBasedCache.get",
+                   side_effect=PermissionError("cache ajena")), \
+             patch("django.core.cache.backends.filebased.FileBasedCache.set",
+                   side_effect=PermissionError("cache ajena")):
+            resp = self.client.get("/api/notes/tree")
+        self.assertEqual(resp.status_code, 200)
+        self.assertIn("Siempre", [n["name"] for n in resp.json()["tree"]])
 
     def test_busqueda(self):
         self.write_note("uno.md", "contiene aguja aquí")

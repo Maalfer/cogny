@@ -285,7 +285,8 @@ class PublicVaultLoadTests(VaultTestCase):
         ahora la huella se calcula sobre los bytes servidos.
         """
         old_etag = self.client.get(API + "/tree")["ETag"]
-        cache.delete(views.tree_key(views._private_stamp(self.vault_dir)))
+        cache.delete(views.tree_key(
+            (views._private_stamp(self.vault_dir), vault.vault_version())))
         self.write_note("Linux/Nueva.md", "nota nueva")
         resp = self.client.get(API + "/tree", HTTP_IF_NONE_MATCH=old_etag)
         self.assertEqual(resp.status_code, 200)

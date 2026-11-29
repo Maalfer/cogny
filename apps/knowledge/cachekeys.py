@@ -24,12 +24,21 @@ def master_tokens_key() -> str:
     return "kn:master_tokens:v1"
 
 
+def _stamp_tag(stamp) -> str:
+    """La huella puede ser una tupla; un hash corto evita `:` y `(` en la clave.
+
+    FileBasedCache no se importa, pero Django avisa de esos caracteres porque
+    otros backends (memcached) sí los rechazan.
+    """
+    return hashlib.sha1(repr(stamp).encode("utf-8")).hexdigest()[:16]
+
+
 def tree_key(stamp: int = 0) -> str:
-    return f"kn:tree:v2:{vault_tag()}:{stamp}"
+    return f"kn:tree:v3:{vault_tag()}:{_stamp_tag(stamp)}"
 
 
 def search_key(query: str, stamp: int = 0) -> str:
     # Hash completo en vez de los 200 primeros caracteres: dos búsquedas
     # largas que compartan prefijo no deben devolver los mismos resultados.
     digest = hashlib.sha1(query.encode("utf-8")).hexdigest()[:16]
-    return f"kn:search:v3:{vault_tag()}:{stamp}:{digest}"
+    return f"kn:search:v4:{vault_tag()}:{_stamp_tag(stamp)}:{digest}"

@@ -4,6 +4,8 @@ Aquí sólo vive la capa HTTP —validar lo que llega, traducir el resultado a
 JSON—. Todo lo que toca el disco está en `vault.py` y la exportación a PDF en
 `pdf.py`.
 """
+import functools
+import hashlib
 import json
 import logging
 import re
@@ -15,7 +17,6 @@ from urllib.parse import quote
 from django.conf import settings
 from django.contrib.auth.decorators import login_required
 from django.core import signing
-from django.core.cache import cache
 from django.http import FileResponse, Http404, HttpResponse, JsonResponse, StreamingHttpResponse
 from django.shortcuts import render
 from django.urls import reverse
@@ -25,12 +26,31 @@ from django.views.decorators.http import require_GET, require_POST
 
 from apps.accounts.permissions import require_owner, require_write
 from apps.core.api import as_bool, as_int, as_text, error_response as _err, json_body
+from apps.core.cache_utils import safe_get, safe_set
 
 from . import imagesexport, pdf, sharing, themes, vault, worddoc
 from .models import PdfTheme, PdfThemeImage, SharedNote
 from .vault import VaultError
 
 logger = logging.getLogger(__name__)
+
+
+def invalidate_vault_cache(view):
+    """Marca la bóveda como cambiada cuando una escritura ha salido bien.
+
+    Se aplica como decorador INTERNO de las vistas que escriben, así que sólo
+    se ejecuta si pasaron el login/permiso/CSRF y la vista no devolvió error.
+    Los `GET` nunca invalidan: `/s/<token>/note` sirve tanto para leer como
+    para escribir y llamarla para leer no debe romper la caché del árbol.
+    """
+    @functools.wraps(view)
+    def wrapper(request, *args, **kwargs):
+        resp = view(request, *args, **kwargs)
+        if (request.method not in ("GET", "HEAD", "OPTIONS")
+                and getattr(resp, "status_code", 500) < 400):
+            vault.bump_version()
+        return resp
+    return wrapper
 
 
 def _resolve(root: Path, rel):
@@ -52,8 +72,25 @@ def index(request):
 @login_required
 @require_GET
 def tree(request):
-    root = vault.root()
-    return JsonResponse({"tree": vault.build_tree(root, root)})
+    # Antes cada apertura de la app recorría 13.500 ficheros (1,5 s) aunque no
+    # hubiera cambiado nada: el frontend vuelve a pedir el árbol tras casi
+    # cada mutación. Con la generación de la bóveda en la clave, el trabajo se
+    # hace una vez por cambio y el ETag evita reenviar 2 MB sin cambios.
+    version = vault.vault_version()
+    etag = f'"{version}"'
+    if request.META.get("HTTP_IF_NONE_MATCH") == etag:
+        return HttpResponse(status=304)
+    key = f"notes:tree:v2:{version}"
+    payload = safe_get(key)
+    if payload is None:
+        root = vault.root()
+        payload = json.dumps({"tree": vault.build_tree(root, root)},
+                             ensure_ascii=False, separators=(",", ":")).encode("utf-8")
+        safe_set(key, payload, 300)
+    resp = HttpResponse(payload, content_type="application/json; charset=utf-8")
+    resp["Cache-Control"] = "private, max-age=0"
+    resp["ETag"] = etag
+    return resp
 
 
 @login_required
@@ -76,6 +113,7 @@ def file_get(request):
 @require_write
 @require_POST
 @json_body
+@invalidate_vault_cache
 def file_save(request):
     root = vault.root()
     content = request.data.get("content")
@@ -100,6 +138,7 @@ def file_save(request):
 @require_write
 @require_POST
 @json_body
+@invalidate_vault_cache
 def create(request):
     root = vault.root()
     name = vault.sanitize_name(request.data.get("name"))
@@ -128,6 +167,7 @@ def create(request):
 @require_write
 @require_POST
 @json_body
+@invalidate_vault_cache
 def rename(request):
     root = vault.root()
     new_name = vault.sanitize_name(request.data.get("name"))
@@ -161,6 +201,7 @@ def rename(request):
 @require_owner
 @require_POST
 @json_body
+@invalidate_vault_cache
 def set_private(request):
     """Marca/desmarca una nota —o una CARPETA entera— como privada: invisible
     en `/conocimiento`, igual que siempre dentro de Cogny con sesión. Sólo el
@@ -195,6 +236,7 @@ def set_private(request):
 @require_write
 @require_POST
 @json_body
+@invalidate_vault_cache
 def move(request):
     """Mueve una nota/carpeta/archivo a otra carpeta (drag & drop del árbol).
 
@@ -242,6 +284,7 @@ def move(request):
 @require_write
 @require_POST
 @json_body
+@invalidate_vault_cache
 def reorder(request):
     """Fija el orden manual de los hijos directos de una carpeta."""
     root = vault.root()
@@ -261,6 +304,7 @@ def reorder(request):
 @require_write
 @require_POST
 @json_body
+@invalidate_vault_cache
 def delete(request):
     root = vault.root()
     target, err = _resolve(root, as_text(request.data.get("path")).strip())
@@ -291,19 +335,30 @@ def search(request):
     terms = [t.lower() for t in (request.GET.get("q") or "").split() if t]
     if not terms:
         return JsonResponse({"results": []})
-    return JsonResponse({"results": [
-        {"path": vault.rel_of(root, f), "name": f.stem, "snippet": snippet,
-         "updated": int(f.stat().st_mtime)}
-        for f, snippet in vault.search_notes(root, terms, limit=50,
-                                             snippet_before=40, snippet_after=80)
-    ]})
+    digest = hashlib.sha1(" ".join(terms).encode("utf-8")).hexdigest()[:16]
+    key = f"notes:search:v1:{vault.vault_version()}:{digest}"
+    results = safe_get(key)
+    if results is None:
+        results = [
+            {"path": vault.rel_of(root, f), "name": f.stem, "snippet": snippet,
+             "updated": int(f.stat().st_mtime)}
+            for f, snippet in vault.search_notes(root, terms, limit=50,
+                                                 snippet_before=40, snippet_after=80)
+        ]
+        safe_set(key, results, 60)
+    return JsonResponse({"results": results})
 
 
 @login_required
 @require_GET
 def storage(request):
     """Estadísticas de la bóveda: total, desglose por tipo y conteos."""
-    return JsonResponse({"success": True, **vault.stats(vault.root())})
+    key = f"notes:stats:v1:{vault.vault_version()}"
+    data = safe_get(key)
+    if data is None:
+        data = vault.stats(vault.root())
+        safe_set(key, data, 300)
+    return JsonResponse({"success": True, **data})
 
 
 @login_required
@@ -318,6 +373,9 @@ def optimize_images(request):
     def stream():
         for event in vault.optimize_images(vault.root()):
             yield (json.dumps(event, ensure_ascii=False) + "\n").encode("utf-8")
+        # Las imágenes y las notas ya están reescritas: sólo ahora las cachés
+        # del árbol pueden volver a construirse sin datos viejos.
+        vault.bump_version()
 
     resp = StreamingHttpResponse(stream(), content_type="application/x-ndjson")
     resp["Cache-Control"] = "no-cache, no-store, must-revalidate"
@@ -330,6 +388,7 @@ def optimize_images(request):
 @login_required
 @require_write
 @require_POST
+@invalidate_vault_cache
 def upload(request):
     """Sube un adjunto a la bóveda (imagen u otro archivo)."""
     f = request.FILES.get("file")
@@ -373,6 +432,7 @@ def export_vault(request):
 @login_required
 @require_write
 @require_POST
+@invalidate_vault_cache
 def import_vault(request):
     f = request.FILES.get("file")
     if not f:
@@ -900,12 +960,12 @@ _SHARE_PAGE_CACHE_TTL = 30
 
 def _shared_page_data(root: Path, token: str, target: Path, note_path: str):
     key = f"cogny:shared_note:{token}:{target.stat().st_mtime_ns}"
-    data = cache.get(key)
+    data = safe_get(key)
     if data is None:
         content = target.read_text(encoding="utf-8")
         assets, has_images = _build_share_assets(root, token, content, note_path)
         data = (content, assets, has_images)
-        cache.set(key, data, _SHARE_PAGE_CACHE_TTL)
+        safe_set(key, data, _SHARE_PAGE_CACHE_TTL)
     return data
 
 
@@ -1188,6 +1248,7 @@ def shared_note_llms_txt(request, token):
 
 
 @require_POST
+@invalidate_vault_cache
 def shared_note_save(request, token):
     """Reescribe la nota desde el enlace público, si es editable.
 
@@ -1320,6 +1381,7 @@ def _shared_api_target(token):
 
 
 @csrf_exempt
+@invalidate_vault_cache
 def shared_note_note(request, token):
     """`GET` lee la nota, `POST` la reescribe entera — como JSON, para que una
     IA pueda gestionarla sin sesión. Sólo esa nota: no hay forma de listar la
@@ -1350,6 +1412,7 @@ def shared_note_note(request, token):
 
 
 @csrf_exempt
+@invalidate_vault_cache
 def shared_note_assets(request, token):
     """Adjuntos de la nota de este enlace editable. `GET` los lista — los que
     la nota referencia con `![[nombre]]` más los que ya se subieron para esta
@@ -1394,6 +1457,7 @@ def shared_note_assets(request, token):
 
 
 @csrf_exempt
+@invalidate_vault_cache
 def shared_note_asset_detail(request, token, name):
     """UN adjunto de la nota de este enlace editable. `GET` descarga sus
     bytes, `DELETE` lo borra — sólo si esta nota es su dueña registrada

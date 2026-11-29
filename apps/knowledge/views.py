@@ -24,13 +24,13 @@ from urllib.parse import quote
 
 from django.conf import settings
 from django.contrib.auth.decorators import login_required
-from django.core.cache import cache
 from django.http import Http404, HttpResponse, JsonResponse
 from django.shortcuts import redirect, render
 from django.views.decorators.http import require_GET, require_POST
 
 from apps.accounts.permissions import require_owner
 from apps.core.api import as_bool, as_int, as_text, error_response as _err, json_body
+from apps.core.cache_utils import safe_get, safe_set
 from apps.notes import vault
 from apps.notes.vault import VaultError
 
@@ -136,7 +136,9 @@ def _get_note_index(root):
     comprueba aparte en cada búsqueda: si el dueño esconde una nota, deja de
     encontrarse aunque el índice todavía no se haya reconstruido.
     """
-    tag = str(root)
+    # La generación de la bóveda entra en la clave: una nota nueva o editada
+    # deja de esperar a que caduque INDEX_TTL para poder buscarse.
+    tag = f"{root}:{vault.vault_version()}"
     now = time.monotonic()
     with _index_lock:
         if _note_index["root"] == tag and now - _note_index["at"] < INDEX_TTL:
@@ -196,14 +198,14 @@ def _cached_tree(root, stamp: int) -> bytes:
     dos workers de gunicorn, que no comparten el cerrojo de hilos.
     """
     key = tree_key(stamp)
-    payload = cache.get(key)
+    payload = safe_get(key)
     if payload is None:
         with _tree_build_lock():
-            payload = cache.get(key)
+            payload = safe_get(key)
             if payload is None:
                 payload = json.dumps(_public_index(root), ensure_ascii=False,
                                      separators=(",", ":")).encode("utf-8")
-                cache.set(key, payload, TREE_TTL)
+                safe_set(key, payload, TREE_TTL)
     return payload
 
 
@@ -211,7 +213,9 @@ def _cached_tree(root, stamp: int) -> bytes:
 @require_GET
 def api_tree(request):
     root = vault.root()
-    stamp = _private_stamp(root)
+    # La versión de la bóveda entra en la huella: cualquier cambio en una nota
+    # (o en su orden) rompe la caché en la misma petición, sin esperar al TTL.
+    stamp = (_private_stamp(root), vault.vault_version())
     payload = _cached_tree(root, stamp)
     # La huella se calcula sobre los bytes que se van a servir, no sólo sobre
     # `.private.json`: antes, al crear o editar notas, el ETag seguía igual y el
@@ -274,7 +278,7 @@ def api_search(request):
     # resultado cacheado deja de servirse al instante.
     stamp = _private_stamp(root)
     key = search_key(query.lower(), stamp)
-    results = cache.get(key)
+    results = safe_get(key)
     if results is None:
         private = vault.read_private(root)
         results = []
@@ -290,7 +294,7 @@ def api_search(request):
             })
             if len(results) >= SEARCH_LIMIT:
                 break
-        cache.set(key, results, SEARCH_TTL)
+        safe_set(key, results, SEARCH_TTL)
     resp = JsonResponse({"results": results})
     resp["Cache-Control"] = "private, max-age=30"
     return resp

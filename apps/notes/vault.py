@@ -19,11 +19,13 @@ import os
 import re
 import shutil
 import tempfile
+import time
 import uuid
 import zipfile
 from pathlib import Path
 
 from django.conf import settings
+from django.core.cache import cache
 from django.db import transaction
 
 from .models import SharedNote
@@ -116,6 +118,35 @@ def root() -> Path:
     return vault_root.resolve()
 
 
+def _version_file() -> Path:
+    """Fichero-sello que cambia cada vez que cambia la bóveda.
+
+    Guardarlo fuera de la raíz evita que aparezca en el árbol, en `stats()` o
+    en los exports. Se usa SOLO su mtime: un `utime` es mucho más barato que
+    recorrer 13.500 ficheros para detectar cambios.
+    """
+    return Path(settings.VAULT_ROOT).parent / ".vault_version"
+
+
+def bump_version() -> None:
+    """Invalidar las cachés derivadas de la bóveda tras una escritura."""
+    path = _version_file()
+    now = time.time_ns()
+    try:
+        path.touch(exist_ok=True)
+        os.utime(path, ns=(now, now))
+    except OSError:
+        pass   # Si no se puede marcar, las cachés caducan por TTL igualmente.
+
+
+def vault_version() -> int:
+    """Generación actual de la bóveda (0 si aún no se ha escrito nada)."""
+    try:
+        return _version_file().stat().st_mtime_ns
+    except OSError:
+        return 0
+
+
 def safe_path(base: Path, rel) -> Path:
     """Resuelve `rel` relativo a `base` rechazando rutas que escapen la bóveda.
 
@@ -162,17 +193,6 @@ def sanitize_name(name) -> str:
 def rel_of(base: Path, p: Path) -> str:
     """Ruta de `p` relativa a la bóveda, en formato POSIX (la que ve el cliente)."""
     return p.resolve().relative_to(base).as_posix()
-
-
-def _rel_of_walk(base: Path, p: Path) -> str:
-    """`rel_of` para rutas que ya sabemos que vienen de recorrer `base`.
-
-    `resolve()` cuesta una llamada al sistema por fichero y el árbol de la
-    bóveda tiene ~13.500 entradas: era casi la mitad del tiempo de construcción.
-    Si la entrada es un symlink sí hay que resolverla (para no publicar una
-    ruta que apunta fuera), pero en el resto la ruta léxica ya es la correcta.
-    """
-    return rel_of(base, p) if p.is_symlink() else p.relative_to(base).as_posix()
 
 
 def free_path(directory: Path, stem: str, suffix: str) -> Path:
@@ -478,6 +498,43 @@ _DIM_SUFFIXES = frozenset({".png", ".jpg", ".jpeg", ".gif", ".webp", ".bmp", ".s
 _DIM_CACHE = {}   # (ruta, mtime, tamaño) -> (ancho, alto) | None
 _DIM_CACHE_MAX = 16384  # La bóveda real tiene ~11.300 imágenes: 2048 hacía que
                         # el caché se vaciara en cada reconstrucción del árbol.
+_DIM_CACHE_KEY = "notes:image-dims:v1"
+_DIM_CACHE_LOADED = False
+_DIM_CACHE_DIRTY = False
+
+
+def _load_dim_cache() -> None:
+    """Trae las dimensiones leídas por otros workers o en arranques anteriores.
+
+    El árbol se reconstruye cuando cambia una nota aunque las 11.900 imágenes
+    sigan intactas. Sin esto, cada reconstrucción en un worker recién arrancado
+    volvía a abrir 11.900 cabeceras (~1,3 s). La clave incluye ruta, mtime y
+    tamaño: una imagen reescrita se mide de nuevo aunque quede una entrada
+    antigua.
+    """
+    global _DIM_CACHE_LOADED
+    if _DIM_CACHE_LOADED:
+        return
+    try:
+        saved = cache.get(_DIM_CACHE_KEY) or {}
+    except Exception:
+        saved = {}
+    if isinstance(saved, dict):
+        _DIM_CACHE.update(saved)
+    _DIM_CACHE_LOADED = True
+
+
+def _flush_dim_cache() -> None:
+    """Guarda una sola vez las medidas nuevas, al terminar de construir un árbol."""
+    global _DIM_CACHE_DIRTY
+    if not _DIM_CACHE_DIRTY:
+        return
+    try:
+        cache.set(_DIM_CACHE_KEY, dict(_DIM_CACHE), 86400)
+        _DIM_CACHE_DIRTY = False
+    except Exception:
+        # La caché es sólo una optimización: si falla, el árbol ya está listo.
+        pass
 
 
 def _jpeg_dimensions(fh):
@@ -577,7 +634,9 @@ def image_dimensions(path: Path, mtime: int = None, st=None):
     ext = path.suffix.lower()
     if ext not in _DIM_SUFFIXES:
         return None
+    global _DIM_CACHE_DIRTY
     try:
+        _load_dim_cache()
         st = st if st is not None else path.stat()
         key = (str(path), int(mtime if mtime is not None else st.st_mtime), st.st_size)
         if key in _DIM_CACHE:
@@ -591,13 +650,14 @@ def image_dimensions(path: Path, mtime: int = None, st=None):
         if len(_DIM_CACHE) > _DIM_CACHE_MAX:
             _DIM_CACHE.clear()
         _DIM_CACHE[key] = dims
+        _DIM_CACHE_DIRTY = True
         return list(dims) if dims else None
     except (OSError, ValueError):
         return None
 
 
 def build_tree(base: Path, directory: Path, private_paths: set = None,
-               inherited_private: bool = False) -> list:
+               inherited_private: bool = False, *, _root: bool = True) -> list:
     # `private_paths` se calcula una sola vez (en la llamada de más arriba) y
     # se propaga en la recursión: evita releer `.private.json` una vez por
     # carpeta en bóvedas con muchas subcarpetas.
@@ -605,16 +665,24 @@ def build_tree(base: Path, directory: Path, private_paths: set = None,
         private_paths = read_private(base)
     items = []
     try:
-        entries = [e for e in directory.iterdir() if not e.name.startswith(".")]
+        # `os.scandir` da nombre, tipo y `stat()` de cada entrada con una sola
+        # llamada al sistema (`Path.iterdir()` + `is_dir()` + `stat()` + el
+        # `--is_symlink` hacían hasta cuatro). `base` siempre viene resuelto de
+        # `root()`, así que la ruta relativa se puede recortar como string:
+        # `Path.relative_to()` costaba ~0,9 s con 13.500 entradas.
+        with os.scandir(directory) as it:
+            entries = [e for e in it if not e.name.startswith(".")]
     except OSError:
         return items
+    base_str = str(base)
+    prefix = base_str if base_str.endswith(os.sep) else base_str + os.sep
     order = read_order(directory)
     rank = {name: i for i, name in enumerate(order)}
     ordered = sorted((e for e in entries if e.name in rank), key=lambda e: rank[e.name])
     rest = sorted((e for e in entries if e.name not in rank),
                   key=lambda e: (not e.is_dir(), e.name.lower()))
     for entry in ordered + rest:
-        # `stat()` puede fallar si el archivo desapareció entre iterdir y
+        # `stat()` puede fallar si el archivo desapareció entre scandir y
         # aquí (race condition durante una operación bulk). Lo saltamos.
         try:
             is_dir = entry.is_dir()
@@ -622,42 +690,56 @@ def build_tree(base: Path, directory: Path, private_paths: set = None,
             mtime = int(st.st_mtime) if not is_dir else None
         except OSError:
             continue
+        # Los symlinks sí se resuelven: no vamos a publicar una ruta que
+        # apunte fuera de la bóveda. Para el resto basta la ruta léxica.
+        if entry.is_symlink():
+            rel = rel_of(base, Path(entry.path))
+        elif entry.path.startswith(prefix):
+            rel = entry.path[len(prefix):]
+        else:   # base relativa o ruta rara: comportamiento anterior, más lento
+            rel = Path(entry.path).relative_to(base).as_posix()
         # `private` es la marca PROPIA (la que se pone y se quita desde el
         # menú) y `private_inherited` la que viene de una carpeta de arriba:
         # el frontend las necesita separadas para no ofrecer "Hacer pública"
         # en una nota que seguiría oculta por su carpeta.
-        rel = _rel_of_walk(base, entry)
         own_private = rel in private_paths
+        name = entry.name
+        suffix = os.path.splitext(name)[1].lower()
         if is_dir:
             items.append({
-                "type": "folder", "name": entry.name,
+                "type": "folder", "name": name,
                 "path": rel,
                 "private": own_private,
                 "private_inherited": inherited_private,
-                "children": build_tree(base, entry, private_paths,
-                                       inherited_private or own_private),
+                "children": build_tree(base, Path(entry.path), private_paths,
+                                       inherited_private or own_private, _root=False),
             })
-        elif entry.suffix.lower() == ".md":
+        elif suffix == ".md":
             items.append({
-                "type": "note", "name": entry.stem,
+                "type": "note", "name": name[:-3],
                 "path": rel,
                 "updated": mtime,
                 "private": own_private,
                 "private_inherited": inherited_private,
             })
         else:
+            ext = suffix.lstrip(".")
             item = {
-                "type": "file", "name": entry.name,
-                "ext": entry.suffix.lower().lstrip("."),
+                "type": "file", "name": name,
+                "ext": ext,
                 "path": rel,
                 "updated": mtime,
             }
             # Dimensiones de imagen leídas de la cabecera: el frontend las usa
-            # para reservar el hueco antes de que cargue la imagen.
-            dims = image_dimensions(entry, mtime, st)
-            if dims:
-                item["dims"] = dims
+            # para reservar el hueco antes de que cargue la imagen. Sólo se
+            # crea un `Path` para los formatos que pueden tener dimensiones.
+            if suffix in _DIM_SUFFIXES:
+                dims = image_dimensions(Path(entry.path), mtime, st)
+                if dims:
+                    item["dims"] = dims
             items.append(item)
+    if _root:
+        _flush_dim_cache()
     return items
 
 
@@ -959,6 +1041,23 @@ def extract_asset_refs(content: str) -> set:
     return refs
 
 
+def _rewrite_embed_names(text: str, names: dict) -> str:
+    """Reapunta `![[nombre]]` tras renombrar imágenes, de una sola pasada.
+
+    Antes se compilaba un regex por imagen y se aplicaban todos a cada nota
+    (500 renames × 1.400 notas ≈ 700.000 sustituciones). Una sola alternación
+    hace el trabajo lineal en el tamaño de la nota. Los nombres más largos van
+    primero para que `cap.png` no gane a `cap.png 2.png`.
+    """
+    if not names:
+        return text
+    pattern = re.compile(
+        r"(?<=!\[\[)(" + "|".join(re.escape(n) for n in
+                                  sorted(names, key=len, reverse=True)) + r")(?=[|\]])"
+    )
+    return pattern.sub(lambda m: names[m.group(1)], text)
+
+
 def optimize_images(base: Path):
     """Recodifica a WebP las imágenes ráster de la bóveda, in-place.
 
@@ -1035,10 +1134,7 @@ def optimize_images(base: Path):
     # sintaxis con la que esta app inserta imágenes), no un replace ciego que
     # podría corromper prosa que mencione el mismo nombre por coincidencia.
     if renames:
-        patterns = [
-            (re.compile(r"(?<=!\[\[)" + re.escape(old) + r"(?=[|\]])"), new)
-            for old, new in renames if old != new
-        ]
+        names = {old: new for old, new in renames if old != new}
         md_files = list(base.rglob("*.md"))
         yield {"phase": "rewriting", "notes": len(md_files)}
         for md in md_files:
@@ -1046,9 +1142,7 @@ def optimize_images(base: Path):
                 text = md.read_text(encoding="utf-8")
             except OSError:
                 continue
-            new_text = text
-            for pattern, new_name in patterns:
-                new_text = pattern.sub(new_name, new_text)
+            new_text = _rewrite_embed_names(text, names)
             if new_text != text:
                 try:
                     write_text_atomic(md, new_text)

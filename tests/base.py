@@ -5,8 +5,10 @@ toca la bóveda real, y el orden de ejecución deja de importar.
 """
 import shutil
 import tempfile
+from copy import deepcopy
 from pathlib import Path
 
+from django.conf import settings
 from django.core.cache import cache
 from django.test import TestCase, override_settings
 
@@ -26,20 +28,26 @@ class VaultTestCase(TestCase):
 
     def setUp(self):
         super().setUp()
-        # La caché de la bóveda pública vive en disco y es compartida por los
-        # workers (y por las ejecuciones de tests). Sin limpiarla aquí, un test
-        # podría ver la configuración o el árbol que dejó la BD real.
-        cache.clear()
         self.tmp_root = Path(tempfile.mkdtemp(prefix="cogny-test-"))
         self.addCleanup(shutil.rmtree, self.tmp_root, True)
         self.vault_dir = self.tmp_root / "vault"
         self.vault_dir.mkdir()
+        # La caché de la bóveda vive en disco y la comparten los workers. Antes
+        # los tests hacían `cache.clear()` sobre la caché de PRODUCCIÓN: cada
+        # `manage.py test` enfriaba el árbol de la app y podía dejar el fichero
+        # de lock creado por root, que luego www-data no podía abrir. Ahora cada
+        # test usa su propia caché temporal, dentro del mismo directorio que se
+        # borra al terminar.
+        test_caches = deepcopy(settings.CACHES)
+        test_caches["default"]["LOCATION"] = str(self.tmp_root / "cache")
         # `DATA_ROOT` también: de él cuelga lo que la app guarda fuera de la
         # bóveda (los logos de las marcas de PDF, por ejemplo). Sin redirigirlo,
         # un test escribiría en los datos reales de la instalación.
-        patcher = override_settings(VAULT_ROOT=self.vault_dir, DATA_ROOT=self.tmp_root)
+        patcher = override_settings(VAULT_ROOT=self.vault_dir, DATA_ROOT=self.tmp_root,
+                                    CACHES=test_caches)
         patcher.enable()
         self.addCleanup(patcher.disable)
+        cache.clear()
 
     # ── Ayudas ──
 
